@@ -8,7 +8,7 @@ It is not an IDE. It covers what a session with an agent needs: reading the code
 
 ![Herdr Power Tools showing a weekly usage forecast, project folders and a Git graph](docs/images/power-tools.webp)
 
-**Agent support.** Agent Usage reads Claude Code, Codex and GitHub Copilot CLI, and the optional Git commit-message writer can use either one. The file editor, search, Git tools and the Spaces sidebar work with ordinary terminals. You can mark agents unread when Herdr recognizes their status.
+**Agent support.** Agent Usage reads Claude Code, Codex and GitHub Copilot CLI, and the optional Git commit-message writer can use Claude or Codex. The file editor, search, Git tools and the Spaces sidebar work with ordinary terminals. You can mark agents unread when Herdr recognizes their status.
 
 [See the whole window](docs/images/overview.webp) · [Install and update](#install) · [Upgrading an earlier install](#upgrading-an-earlier-install)
 

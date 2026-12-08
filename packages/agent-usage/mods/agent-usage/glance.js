@@ -73,10 +73,13 @@ function snapshotCodex(s) {
   };
 }
 
-// Copilot's month in the dialog's snapshot, as the limits step gives it.
+// Copilot's month in the dialog's snapshot, as the limits step gives it. A dated unlimited
+// reading is kept: newer than a finite one, it takes the row away.
 function snapshotCopilot(s) {
   const w = s?.weeks?.copilot;
-  if (!w || w.at == null || w.none) return null;
+  if (!w || w.at == null) return null;
+  if (w.unlimited) return { at: w.at, pct: null, resets: null, start: null, entitlement: null, unlimited: true };
+  if (w.none) return null;
   return { at: w.at, pct: w.pct, resets: w.end, start: w.start, entitlement: w.entitlement ?? null, unlimited: false };
 }
 

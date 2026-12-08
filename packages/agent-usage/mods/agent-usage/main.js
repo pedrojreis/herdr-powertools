@@ -1226,7 +1226,9 @@ export default class Usage extends View {
     const even = lerp(w.even, at);
     if (at <= w.now) {
       const last = w.tops[w.tops.length - 1];
-      const i = Math.min(w.times.length - 1, Math.max(0, Math.round((at - w.start) / (w.month ? 86_400_000 : HOUR_MS))));
+      // A month's slots are days, its last the day so far: read between them, as the chart draws.
+      if (w.month) return { used: true, v: lerp(w.times.map((t, i) => [t, last[i]]), at), even };
+      const i = Math.min(w.times.length - 1, Math.max(0, Math.round((at - w.start) / HOUR_MS)));
       return { used: true, v: last[i], even };
     }
     if (w.projection?.length > 1 && at <= w.projection[w.projection.length - 1][0]) return { used: false, v: lerp(w.projection, at), even };
@@ -1266,8 +1268,9 @@ export default class Usage extends View {
   perHour(agent, x) {
     const w = this.snap.weeks?.[agent];
     if (!w || w.none || !(w.pct > 0) || !x) return null;
-    // Copilot's: its premium requests, against its plan's.
-    if (w.month && w.entitlement && x.pr60 > 0) return x.pr60 * 100 / w.entitlement;
+    // Copilot's: its premium requests, against its plan's; never its tokens (a call on the
+    // person's own key uses none of the quota).
+    if (w.month) return w.entitlement ? (x.pr60 ?? 0) * 100 / w.entitlement : null;
     // By the week's cost per point; tokens of a model with no price (cost60 0) by its tokens per point.
     if (w.cost > 0 && x.cost60 > 0) return x.cost60 / (w.cost / w.pct);
     return w.tok > 0 && x.tok60 > 0 ? x.tok60 / (w.tok / w.pct) : null;

@@ -932,6 +932,24 @@ test('containers: an exited one is read once, a running one only for what change
   assert.equal(fs.readdirSync(path.join(state, 'containers')).some((n) => n.startsWith(h.cid(1))), false);
 });
 
+test('containers: an agent turned off is not read there, and its cached files come back with it', () => {
+  const h = makeHome();
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-state-'));
+  dockerLog(h);
+  const off = run(h.home, ['--state', state, '--no-claude']);
+  const log = dockerLog(h);
+  assert.ok(log.length > 0);
+  assert.ok(!log.some((a) => a.some((x) => String(x).includes('.claude'))), 'no Claude folder of a container is listed or copied');
+  assert.equal(pick(off.rows, { where: 'container', agent: 'claude' }).length, 0);
+  assert.deepEqual(pick(off.rows, { where: 'container', agent: 'codex' }), pick(base.rows, { where: 'container', agent: 'codex' }));
+  // Only Copilot on: Docker is not asked at all.
+  run(h.home, ['--state', state, '--no-claude', '--no-codex']);
+  assert.deepEqual(dockerLog(h), []);
+  // Claude on again: its container rows are back.
+  const on = run(h.home, ['--state', state]);
+  assert.deepEqual(pick(on.rows, { where: 'container' }), pick(base.rows, { where: 'container' }));
+});
+
 test('docker absent, or not answering, leaves the host part as it was', () => {
   const absent = run(fx.home, ['--no-state'], 'file', { PATH: EMPTY_PATH, HERDR_USAGE_DOCKER: '' });
   assert.equal(absent.took.docker, 'absent');

@@ -637,7 +637,7 @@ function candidates(info) {
   };
 }
 
-async function readContainer(info, stateDir, timeout) {
+async function readContainer(info, stateDir, timeout, agents = ['claude', 'codex']) {
   const id = info.Id;
   const st = info.State || {};
   const running = !!st.Running;
@@ -648,16 +648,22 @@ async function readContainer(info, stateDir, timeout) {
   if (!cache || cache.fmt !== CACHE_FMT || cache.id !== id) cache = null;
   const longer = timeout * 10;
   const out = { roots: {}, files: {}, via: null };
+  // The agents whose files the cache holds (a cache from before the switches holds both): one
+  // read while an agent was off has nothing of it, so it can't stand in for it once it is on.
+  const held = cache ? (Array.isArray(cache.read) ? cache.read : ['claude', 'codex']) : [];
+  out.read = [...new Set([...agents, ...held])].sort();
 
-  if (cache && !running && cache.finished === finished && !cache.running) {
+  if (cache && !running && cache.finished === finished && !cache.running && agents.every((a) => held.includes(a))) {
     out.roots = cache.roots; out.files = cache.files; out.via = 'cache';
     return { out, cfile, write: false };
   }
 
   let listed = null;
-  if (running && cache) listed = await listFolders(id, [...cands.claude, ...cands.codex], timeout);
+  if (running && cache) listed = await listFolders(id, agents.flatMap((a) => cands[a]), timeout);
   for (const agent of ['claude', 'codex']) {
     const old = cache && cache.files[agent] ? cache.files[agent] : null;
+    // An agent turned off: nothing of the container is read; what the cache holds stays for later.
+    if (!agents.includes(agent)) { out.roots[agent] = cache ? cache.roots[agent] ?? null : null; out.files[agent] = old ?? {}; continue; }
     if (listed) {
       const dir = cands[agent].find((d) => listed.has(d)) || null;
       out.roots[agent] = dir;
@@ -700,7 +706,8 @@ async function readContainer(info, stateDir, timeout) {
 }
 
 // → { status, sources: [...], entries: [...] }
-async function readContainers(stateDir, timeout) {
+// agents: those whose files are read (the switches); the others' cached files stay unread.
+async function readContainers(stateDir, timeout, agents = ['claude', 'codex']) {
   const t0 = Date.now();
   const ps = await dockerRun(['ps', '-a', '--no-trunc', '-q', '--filter', 'label=devcontainer.local_folder'], timeout);
   if (ps.fail) return { status: ps.fail, sources: [], entries: [], ms: Date.now() - t0 };
@@ -717,7 +724,7 @@ async function readContainers(stateDir, timeout) {
   const results = await Promise.all(infos.map(async (info) => {
     const folder = ((info.Config && info.Config.Labels) || {})['devcontainer.local_folder'];
     const box = folder ? baseName(folder) : String(info.Name || info.Id).replace(/^\//, '');
-    try { return { info, folder, box, ...(await readContainer(info, stateDir, timeout)) }; } catch (e) {
+    try { return { info, folder, box, ...(await readContainer(info, stateDir, timeout, agents)) }; } catch (e) {
       return { info, folder, box, error: firstLine(e.message) };
     }
   }));
@@ -726,7 +733,7 @@ async function readContainers(stateDir, timeout) {
   for (const r of results) {
     if (r.error) { entries.push({ where: 'container', box: r.box, error: r.error }); continue; }
     const id12 = r.info.Id.slice(0, 12);
-    for (const agent of ['claude', 'codex']) {
+    for (const agent of agents) {
       const files = r.out.files[agent] || {};
       const rels = Object.keys(files).sort();
       const root = `/docker/${id12}/${agent}`;
@@ -737,7 +744,7 @@ async function readContainers(stateDir, timeout) {
     if (r.write) {
       try {
         fs.mkdirSync(path.dirname(r.cfile), { recursive: true });
-        writeAtomic(r.cfile, { fmt: CACHE_FMT, id: r.info.Id, finished: r.finished, running: r.running, roots: r.out.roots, files: r.out.files });
+        writeAtomic(r.cfile, { fmt: CACHE_FMT, id: r.info.Id, finished: r.finished, running: r.running, roots: r.out.roots, files: r.out.files, read: r.out.read });
       } catch (e) { process.stderr.write(`collect: container cache not kept: ${e.message}\n`); }
     }
   }
@@ -1271,11 +1278,20 @@ function readCopilotCache(file) {
   return out;
 }
 
-// The widget's reading: the newest of the cache, if its month has not ended.
-function copilotReading(points, now) {
+// The widget's reading: the newest of the cache, if its month has not ended, its percentage as a
+// collection believes it (codexTrail over the month's trail kept in copilot.json and the cache's
+// readings), so the widget says what the dialog says. Reads copilot.json, never writes it.
+function copilotReading(points, now, stateDir = null) {
   const q = points.reduce((a, b) => (!a || b.ts > a.ts ? b : a), null);
   if (!q || (q.resets !== null && q.resets <= now)) return null;
-  return { at: q.ts, unlimited: q.unlimited, resets: q.resets, start: q.resets === null ? null : monthBefore(q.resets), pct: q.pct, entitlement: q.entitlement };
+  let pct = q.pct;
+  if (!q.unlimited && q.resets !== null) {
+    const kept = stateDir ? readJson(path.join(stateDir, 'copilot.json')) : null;
+    const same = points.filter((p) => p.resets === q.resets && p.pct !== null).map((p) => [p.ts, p.pct]);
+    const win = codexTrail([...pairs(kept?.months?.[String(q.resets)]), ...same], now);
+    if (win.pct != null) pct = win.pct;
+  }
+  return { at: q.ts, unlimited: q.unlimited, resets: q.resets, start: q.resets === null ? null : monthBefore(q.resets), pct, entitlement: q.entitlement };
 }
 
 function finish(col, sources, home, now, evals = null, cpCache = []) {
@@ -1586,9 +1602,10 @@ function finish(col, sources, home, now, evals = null, cpCache = []) {
       if (!bases.has(bk)) bases.set(bk, from({ agent: 'copilot', where: st.src.where, box: st.src.box, project: st.src.project || mapProject(r.cwd), ...(r.byok ? { byok: true } : {}) }, r.cwd));
       const base = bases.get(bk);
       add(base, r, null, `${st.src.id}:${session}`);
-      if (!x) x = { agent: 'copilot', sessionId: session, project: base.project, where: base.where, box: base.box, title: null, first: Infinity, last: -Infinity, n: 0, tok: 0, cost: null, pr: 0, models: new Map(), use: new Map() };
+      if (!x) x = { agent: 'copilot', sessionId: session, project: base.project, where: base.where, box: base.box, title: null, first: Infinity, last: -Infinity, n: 0, tok: 0, cost: null, pr: 0, byokTok: 0, models: new Map(), use: new Map() };
       const tok = tokSum(r);
       x.n++; x.tok += tok; x.pr += r.pr;
+      if (r.byok) x.byokTok += tok;
       x.models.set(r.model, (x.models.get(r.model) || 0) + tok);
       used(x.use, r, null);
       if (r.ts < x.first) x.first = r.ts;
@@ -1597,8 +1614,9 @@ function finish(col, sources, home, now, evals = null, cpCache = []) {
     if (!x) continue;
     let model = null, most = -1;
     for (const [k, v] of [...x.models].sort((a, b) => (a[0] < b[0] ? -1 : 1))) if (v > most) { most = v; model = k; }
-    const { models, use, ...rest } = x;
-    tops.push({ ...rest, model, pr: round6(x.pr), sub: 0, models: useOut(use) });
+    // byokTok: its tokens on the person's own key, an other model's (prepare() weighs them).
+    const { models, use, byokTok, ...rest } = x;
+    tops.push({ ...rest, model, pr: round6(x.pr), sub: 0, models: useOut(use), ...(byokTok ? { byokTok } : {}) });
   }
 
   // --- Plugin evals: a run is a session of its project, at its end, marked where 'eval'. With its
@@ -2076,11 +2094,13 @@ function history(stateDir, res, limits, codex, now, copilot = null) {
     if (lchanged || ((key !== null || xkey !== null) && !exists(lfile))) writeAtomic(lfile, limitsState(l));
 
     // Copilot: each month's trail, by its reset, in copilot.json.
-    if (res.copilotWindows && res.copilotWindows.length) {
+    // Read whenever Copilot is on: a month with no finite reading (an unlimited plan) still shows
+    // the earlier ones. Written only when there is something to keep.
+    if (copilot || (res.copilotWindows && res.copilotWindows.length)) {
       const pfile = path.join(stateDir, 'copilot.json');
       const p = readState(pfile, () => ({ v: STATE_V, months: {} }));
       const months = p.months && typeof p.months === 'object' ? p.months : {};
-      let pchanged = !exists(pfile), pkey = null;
+      let pchanged = !exists(pfile) && res.copilotWindows.length > 0, pkey = null;
       for (const win of res.copilotWindows) {
         const k = String(win.resets);
         const merged = win.current ? codexTrail([...pairs(months[k]), ...win.points], now) : codexTrail([...pairs(months[k]), ...win.trail]);
@@ -2134,7 +2154,7 @@ async function main(argv) {
       }
     }
     if (limits) delete limits.obs;
-    const copilot = on('copilot') ? copilotReading(readCopilotCache(copilotCacheFile(home, !opt.home)), now) : null;
+    const copilot = on('copilot') ? copilotReading(readCopilotCache(copilotCacheFile(home, !opt.home)), now, stateDir) : null;
     process.stdout.write(JSON.stringify({ v: V, at: now, limits: { claude: limits, copilot } }, null, opt.pretty ? 1 : 0) + '\n');
     return;
   }
@@ -2142,7 +2162,8 @@ async function main(argv) {
   const sources = findSources(home, !opt.home && process.env.COPILOT_HOME ? path.resolve(process.env.COPILOT_HOME) : path.join(home, '.copilot'), opt.off);
   const col = new Collector();
   const useRg = opt.rg && hasRg();
-  const containers = opt.devcontainers ? readContainers(stateDir, opt.dockerTimeout) : null; // runs while the host is scanned
+  const boxAgents = ['claude', 'codex'].filter(on);
+  const containers = opt.devcontainers && boxAgents.length ? readContainers(stateDir, opt.dockerTimeout, boxAgents) : null; // runs while the host is scanned
   if (useRg) {
     const owner = (file) => sources.find((s) => s.roots.some((r) => file.startsWith(r + path.sep)));
     const run = (agent, needles) => {

@@ -238,7 +238,8 @@ export function prepare(docs, now, rules = {}, prices = {}) {
       const tok = typeof s.tok === "number" ? s.tok : 0;
       // Its other models' printed cost is taken out, and what the person's prices make of their
       // tokens (use[2..5], by kind) is put in; a session mostly on them is other.
-      let otherTok = 0, added = 0, hasPrice = false;
+      // A Copilot session's calls on the person's own key (byokTok) are an other model's.
+      let otherTok = s.agent === "copilot" && typeof s.byokTok === "number" ? s.byokTok : 0, added = 0, hasPrice = false;
       for (const [model, use] of Object.entries(s.models && typeof s.models === "object" ? s.models : {})) {
         const oth = Array.isArray(use) && other(from, model);
         if (!oth) continue;

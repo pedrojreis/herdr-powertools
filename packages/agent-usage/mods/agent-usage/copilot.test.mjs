@@ -273,6 +273,31 @@ test('Copilot\'s user cache and its session files: one month, the newest reading
   assert.deepEqual(e.months, [{ resets: OLD_RESETS, peak: 88 }]);
 });
 
+test('the limits step believes what a collection does: a lower reading is held until confirmed', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-held-'));
+  const home = cacheHome([entry(iso(NOW - 2 * H), 60, RESETS)]);
+  const first = run(home, ['--state', state, '--no-devcontainers']).limits.copilot.month.pct;
+  assert.equal(first, 40);
+  // A newer cache reading 3 points lower, not yet confirmed: the collection keeps 40, and so
+  // does the limits step, at the newer reading's time.
+  put(cacheFile(home), cacheText([entry(iso(NOW - MIN), 63, RESETS)]));
+  const col = run(home, ['--state', state, '--no-devcontainers']).limits.copilot;
+  const r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--now', String(NOW), '--state', state, '--limits', '--no-claude'], { encoding: 'utf8' });
+  const step = JSON.parse(r.stdout).limits.copilot;
+  assert.equal(col.month.pct, 40);
+  assert.equal(step.pct, 40);
+  assert.equal(step.at, NOW - MIN);
+});
+
+test('an unlimited plan keeps the earlier months shown', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-unl-state-'));
+  fs.writeFileSync(path.join(state, 'copilot.json'), JSON.stringify({ v: 1, months: { [String(OLD_RESETS)]: [[OLD_RESETS - 2 * DAY, 88]] } }));
+  const home = cacheHome([entry(iso(NOW - MIN), 100, RESETS, { unlimited: true, entitlement: 0 })]);
+  const l = run(home, ['--state', state, '--no-devcontainers']).limits.copilot;
+  assert.equal(l.unlimited, true);
+  assert.deepEqual(l.months, [{ resets: OLD_RESETS, peak: 88 }]);
+});
+
 test('Copilot\'s user cache: unreadable, unlimited, or off', () => {
   const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-cache-'));
   put(cacheFile(bad), '// x\n{ not json');
@@ -308,7 +333,7 @@ test('the agent switches: --no-<agent> reads nothing of it, and prints the agent
   assert.ok(!off.took.sources.some((s) => s.agent === 'copilot'));
   // Without Copilot, the rest is what a home without Copilot's folder gives.
   const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-bare-'));
-  fs.cpSync(fx.home, bare, { recursive: true });
+  fs.cpSync(fx.home, bare, { recursive: true, preserveTimestamps: true });
   fs.rmSync(path.join(bare, '.copilot'), { recursive: true });
   const none = run(bare, ['--no-state', '--no-devcontainers']);
   const norm = (d) => JSON.parse(JSON.stringify({ ...stable(d), off: undefined }).split(JSON.stringify(bare).slice(1, -1)).join('H').split(JSON.stringify(fx.home).slice(1, -1)).join('H'));
@@ -381,6 +406,21 @@ test('Copilot in reduce.js: its own agent and group, its requests; BYOK an other
   assert.equal(modelName('claude-sonnet-4.5'), 'Sonnet 4.5');
 });
 
+test('Copilot\'s biggest sessions: one mostly on the person\'s own key is an other model\'s', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-byok-'));
+  put(path.join(home, '.copilot', 'session-state', 'b', 'events.jsonl'), jl(
+    start(NOW - H, '/work/code/byok'),
+    call(NOW - 30 * MIN, 'b1', 'my-local-model', { in: 5000, out: 500, cost: 0 }, { isByok: true }),
+    call(NOW - 20 * MIN, 'b2', 'gpt-6-luna', { in: 10, out: 5, cost: 1 }),
+  ));
+  const d = run(home, ['--no-state', '--no-devcontainers']);
+  assert.equal(d.top[0].byokTok, 5500);
+  const data = prepare(docs(d), NOW);
+  assert.equal(data.top.find((s) => s.from === 'copilot').agent, 'other');
+  // A paid session stays Copilot's.
+  assert.equal(prepare(docs(doc), NOW).top.filter((s) => s.from === 'copilot').every((s) => s.agent === 'copilot'), true);
+});
+
 test('Copilot\'s month: a day a slot from its start, by premium requests, BYOK left out', () => {
   const data = prepare(docs(doc), NOW);
   const w = weekView(data, NOW, 'copilot');
@@ -411,8 +451,10 @@ test('Copilot\'s month: a day a slot from its start, by premium requests, BYOK l
 // ------------------------------------------------------------------ limits.js, pace.js
 
 test('pace over a month: the week\'s results unchanged, the month counted to its end', () => {
-  const from = Date.parse('2026-11-01T00:00:00Z');
-  assert.equal(usableMsBetween(from, from + 30 * DAY, MONTH_MAX_DAYS), 30 * USABLE_DAY_MS);
+  // From a local midnight to the one 30 calendar days on: 30 usable days in any time zone, clock
+  // changes included (Nov 1 in New York), since none falls between 08:00 and midnight.
+  const from = new Date(2026, 10, 1).getTime();
+  assert.equal(usableMsBetween(from, new Date(2026, 11, 1).getTime(), MONTH_MAX_DAYS), 30 * USABLE_DAY_MS);
   // The week's loops stop at 10 days, as the statusline's do.
   assert.ok(usableMsBetween(from, from + 30 * DAY) <= 10 * USABLE_DAY_MS);
   assert.deepEqual(pace(40, NOW + 3 * DAY, NOW), pace(40, NOW + 3 * DAY, NOW, WEEK_MS));
