@@ -950,6 +950,24 @@ test('containers: an agent turned off is not read there, and its cached files co
   assert.deepEqual(pick(on.rows, { where: 'container' }), pick(base.rows, { where: 'container' }));
 });
 
+test('containers: replies added while an agent is off are read once it is on again', () => {
+  const h = makeHome();
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-state-'));
+  const box = (d) => total(pick(d.rows, { box: 'boxproj', agent: 'claude' }), 'n');
+  const before = box(run(h.home, ['--state', state])); // the cache is warm, with Claude's files
+  // While Claude is off, the stopped container ran again: a new reply, a new FinishedAt.
+  const dir = path.join(h.D, h.cid(1), 'fs', 'home/vscode/.claude/projects');
+  const sub = fs.readdirSync(dir)[0];
+  const f = path.join(dir, sub, fs.readdirSync(path.join(dir, sub))[0]);
+  fs.appendFileSync(f, jl(asst('aaaaaaaa-0000-0000-0000-000000000007', 'm15', '2026-11-24T10:30:00Z', 'claude-opus-5-5', { in: 1, out: 1 }, { cwd: '/workspace' })));
+  const cs = JSON.parse(fs.readFileSync(path.join(h.D, 'containers.json'), 'utf8'));
+  cs[0].finished = '2026-11-24T11:00:00Z';
+  fs.writeFileSync(path.join(h.D, 'containers.json'), JSON.stringify(cs));
+  run(h.home, ['--state', state, '--no-claude']);
+  // Claude on again, the container still stopped: its new reply is read.
+  assert.equal(box(run(h.home, ['--state', state])), before + 1);
+});
+
 test('docker absent, or not answering, leaves the host part as it was', () => {
   const absent = run(fx.home, ['--no-state'], 'file', { PATH: EMPTY_PATH, HERDR_USAGE_DOCKER: '' });
   assert.equal(absent.took.docker, 'absent');

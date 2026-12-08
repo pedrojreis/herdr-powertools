@@ -298,6 +298,18 @@ test('an unlimited plan keeps the earlier months shown', () => {
   assert.deepEqual(l.months, [{ resets: OLD_RESETS, peak: 88 }]);
 });
 
+test('no Copilot reading at all: the earlier months still show, and none means no limits.copilot', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-none-state-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-none-'));
+  assert.equal(run(home, ['--state', state, '--no-devcontainers']).limits.copilot, undefined);
+  fs.writeFileSync(path.join(state, 'copilot.json'), JSON.stringify({ v: 1, months: { [String(OLD_RESETS)]: [[OLD_RESETS - 2 * DAY, 88]] } }));
+  const l = run(home, ['--state', state, '--no-devcontainers']).limits.copilot;
+  assert.equal(l.at, null);
+  assert.deepEqual(l.months, [{ resets: OLD_RESETS, peak: 88 }]);
+  // Off: nothing of it.
+  assert.equal(run(home, ['--state', state, '--no-devcontainers', '--no-copilot']).limits.copilot, undefined);
+});
+
 test('Copilot\'s user cache: unreadable, unlimited, or off', () => {
   const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-copilot-cache-'));
   put(cacheFile(bad), '// x\n{ not json');

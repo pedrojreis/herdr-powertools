@@ -648,10 +648,12 @@ async function readContainer(info, stateDir, timeout, agents = ['claude', 'codex
   if (!cache || cache.fmt !== CACHE_FMT || cache.id !== id) cache = null;
   const longer = timeout * 10;
   const out = { roots: {}, files: {}, via: null };
-  // The agents whose files the cache holds (a cache from before the switches holds both): one
-  // read while an agent was off has nothing of it, so it can't stand in for it once it is on.
+  // The agents whose files the cache holds, up to date (a cache from before the switches holds
+  // both): one read while an agent was off has nothing of it, and an off agent's files stay fresh
+  // only while the container has not run since, so neither stands in for it once it is on.
   const held = cache ? (Array.isArray(cache.read) ? cache.read : ['claude', 'codex']) : [];
-  out.read = [...new Set([...agents, ...held])].sort();
+  const same = cache && !running && !cache.running && cache.finished === finished;
+  out.read = [...new Set([...agents, ...held.filter(() => same)])].sort();
 
   if (cache && !running && cache.finished === finished && !cache.running && agents.every((a) => held.includes(a))) {
     out.roots = cache.roots; out.files = cache.files; out.via = 'cache';
@@ -2201,8 +2203,10 @@ async function main(argv) {
   const limits = on('claude') ? claudeLimits(home) : null;
   const codex = res.codexLimits;
   if (codex) codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
-  const copilot = res.copilotLimits;
-  if (copilot) copilot.months = earlierWeeks(Object.fromEntries(res.copilotWindows.slice(-TRAIL_MONTHS).map((w) => [String(w.resets), w.trail])), copilot.month ? String(copilot.month.resets) : null);
+  // Copilot on with no reading at all: an empty one, so history() still gives its earlier months;
+  // left out again when there are none.
+  let copilot = res.copilotLimits ?? (on('copilot') && stateDir ? { at: null, entitlement: null, unlimited: false, month: null, months: [] } : null);
+  if (res.copilotLimits) copilot.months = earlierWeeks(Object.fromEntries(res.copilotWindows.slice(-TRAIL_MONTHS).map((w) => [String(w.resets), w.trail])), copilot.month ? String(copilot.month.resets) : null);
   let rows = res.rows;
   let sessions = res.sessions;
   let seen = res.seen;
@@ -2210,6 +2214,7 @@ async function main(argv) {
     try { ({ rows, sessions } = history(stateDir, res, limits, codex, now, copilot)); } catch (e) {
       process.stderr.write(`collect: history not kept: ${e.message}\n`);
     }
+    if (copilot && copilot.at === null && !copilot.months.length) copilot = null;
     try { seen = keepModels(stateDir, res.seen); } catch (e) {
       process.stderr.write(`collect: models not kept: ${e.message}\n`);
     }
