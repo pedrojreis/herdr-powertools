@@ -9,9 +9,13 @@
 //   verdict()    the dialog's two lines for one agent's weekly limit
 //   short()      the sidebar widget's few words
 
-import { pace, verdict as gauge, burn, BURN_KEEP_MS, usableMsBetween, formatBudget, formatRate, WEEK_MS, HOUR_MS, USABLE_DAY_MS, localMidnight } from "./pace.js";
+import { pace, verdict as gauge, burn, BURN_KEEP_MS, usableMsBetween, formatBudget, formatRate, WEEK_MS, HOUR_MS, USABLE_DAY_MS, localMidnight, MONTH_MAX_DAYS } from "./pace.js";
 
 const DAY_MS = 86_400_000;
+// A window longer than a week is Copilot's month: pace.js counts its days as far as it goes.
+const daysOf = (windowMs) => (windowMs > WEEK_MS + DAY_MS ? MONTH_MAX_DAYS : undefined);
+// "week" or "month", by a block's window.
+const windowWord = (b) => (b.resets - b.start > WEEK_MS + DAY_MS ? "month" : "week");
 export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const pad = (n) => (n < 10 ? "0" : "") + n;
 export const clock = (ms) => { const t = new Date(ms); return `${pad(t.getHours())}:${pad(t.getMinutes())}`; };
@@ -156,9 +160,10 @@ export function limitBlock(pct, resets, windowMs, now) {
   const start = resets - windowMs;
   let even, p;
   if (windowMs >= DAY_MS) {
-    const total = usableMsBetween(start, resets);
-    even = total > 0 ? 100 * usableMsBetween(start, Math.min(now, resets)) / total : 0;
-    p = pace(pct, resets, now, windowMs);
+    const days = daysOf(windowMs);
+    const total = usableMsBetween(start, resets, days);
+    even = total > 0 ? 100 * usableMsBetween(start, Math.min(now, resets), days) / total : 0;
+    p = pace(pct, resets, now, windowMs, days);
   } else {
     even = 100 * Math.max(0, Math.min(1, (now - start) / windowMs));
     const elapsed = Math.max(now - start, windowMs / 10);
@@ -179,15 +184,16 @@ export function paceWords(b) {
   return d > 0 ? `${n} points over pace` : `${n} under pace`;
 }
 
-// The week's average per usable day, with the statusline's floor of one usable day.
-export function perDay(pct, resets, now) {
-  const start = resets - WEEK_MS;
-  const elapsed = Math.min(usableMsBetween(start, resets), Math.max(usableMsBetween(start, now), USABLE_DAY_MS));
+// The week's average per usable day, with the statusline's floor of one usable day. `windowMs`:
+// another window's (Copilot's month).
+export function perDay(pct, resets, now, windowMs = WEEK_MS) {
+  const start = resets - windowMs, days = daysOf(windowMs);
+  const elapsed = Math.min(usableMsBetween(start, resets, days), Math.max(usableMsBetween(start, now, days), USABLE_DAY_MS));
   return elapsed > 0 ? pct * USABLE_DAY_MS / elapsed : 0;
 }
 // True while that floor holds: less than one usable day of the week has gone by.
-export function firstDay(resets, now) {
-  return usableMsBetween(resets - WEEK_MS, now) < USABLE_DAY_MS;
+export function firstDay(resets, now, windowMs = WEEK_MS) {
+  return usableMsBetween(resets - windowMs, now, daysOf(windowMs)) < USABLE_DAY_MS;
 }
 
 // How bad a block is, as [rank, projection]: dry 3, runs dry before its reset 2, tight 1, ok 0.
@@ -207,9 +213,11 @@ export function byDanger(list, get = (x) => x.block ?? x) {
 // line only ("3 points over pace"): the projection is said as "heading for", because in the week's
 // first usable day perDay() counts what was used as a whole day, and the projection can be far under
 // 100% while the ruler is over its even line. The second line then says so.
+// Copilot's month is said the same way ("Copilot's month is dry.").
 export function verdict(name, b, burst, now) {
+  const windowMs = b.resets - b.start;
   if (b.pace.state === "out") {
-    return { one: `${name}'s week is dry.`, two: `Resets ${dayWord(b.resets, now)} ${clock(b.resets)}, in ${dur(b.resets - now)}.` };
+    return { one: `${name}'s ${windowWord(b)} is dry.`, two: `Resets ${dayWord(b.resets, now)} ${clock(b.resets)}, in ${dur(b.resets - now)}.` };
   }
   const p = b.pace;
   let detail;
@@ -217,8 +225,8 @@ export function verdict(name, b, burst, now) {
     const time = shortWhen(burst.runsOutAt, now).replace(/^today /, "");
     detail = `Last hour ${formatRate(burst.perHour)}%/h, dry by ${time} at that rate.`;
   } else {
-    const rate = formatRate(perDay(b.pct, b.resets, now));
-    detail = firstDay(b.resets, now) ? `${rate}% so far, counted as a whole day's use.` : `Using ${rate}% a day.`;
+    const rate = formatRate(perDay(b.pct, b.resets, now, windowMs));
+    detail = firstDay(b.resets, now, windowMs) ? `${rate}% so far, counted as a whole day's use.` : `Using ${rate}% a day.`;
     if (p.budgetPerDay != null) detail += ` ${b.level === "ok" ? "Up to " : ""}${formatBudget(p.budgetPerDay)}% would last.`;
   }
   if (p.runsOutAt) {
@@ -240,8 +248,10 @@ export function short(b, now) {
 }
 
 // One forecast per agent in sidebar order. Each speaks for that agent's most urgent window.
-export function widgetRows(claude, codex, now) {
-  const old = claude?.at != null && now - claude.at > 6 * HOUR_MS;
+// copilot: { pct, resets, start, at } of its month, or null. Claude's and Copilot's readings are
+// dimmed, and said "as of" their time, after 6 hours (Codex's comes with its own use).
+export function widgetRows(claude, codex, now, copilot = null) {
+  const old = (x) => x?.at != null && now - x.at > 6 * HOUR_MS;
   const blocks = [];
   const add = (agent, label, x, windowMs) => {
     const b = x ? limitBlock(x.pct, x.resets, windowMs, now) : null;
@@ -251,17 +261,18 @@ export function widgetRows(claude, codex, now) {
   add("claude", "Claude 5h", claude?.fiveHour, 5 * HOUR_MS);
   add("codex", "Codex", codex?.week, WEEK_MS);
   if (codex?.short) add("codex", `Codex ${dur(codex.short.windowMs)}`, codex.short, codex.short.windowMs);
+  if (copilot?.resets && copilot.start) add("copilot", "Copilot", copilot, copilot.resets - copilot.start);
   const ranked = byDanger(blocks, (x) => x.b);
   const rows = [];
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of ["claude", "codex", "copilot"]) {
     const worst = ranked.find((x) => x.agent === agent);
     if (!worst) continue;
     const { label, weekly, b } = worst;
-    const stale = agent === "claude" && old;
-    const reading = agent === "claude" ? claude : codex?.week;
+    const reading = agent === "claude" ? claude : agent === "copilot" ? copilot : codex?.week;
+    const stale = agent !== "codex" && old(reading);
     const bu = weekly && !stale ? burn(reading, reading.at ?? now, now) : null;
-    const words = stale ? `as of ${WEEKDAYS[new Date(claude.at).getDay()]} ${clock(claude.at)}` : short(b, now);
-    rows.push({ agent, label, weekly, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
+    const words = stale ? `as of ${WEEKDAYS[new Date(reading.at).getDay()]} ${clock(reading.at)}` : short(b, now);
+    rows.push({ agent, label, weekly, ...(agent === "copilot" ? { month: true } : {}), primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
       level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
   }
   return rows;
@@ -271,8 +282,8 @@ export function widgetRows(claude, codex, now) {
 export function widgetForecast(rows, hoveredAgent) {
   const hovered = rows.find((r) => r.agent === hoveredAgent);
   if (hovered) return hovered;
-  if (rows.length === 2 && rows.every((r) => !r.old && r.level === "ok" && !r.rate)) {
-    return { agent: null, level: "ok", words: "both will last" };
+  if (rows.length >= 2 && rows.every((r) => !r.old && r.level === "ok" && !r.rate)) {
+    return { agent: null, level: "ok", words: rows.length === 2 ? "both will last" : "all will last" };
   }
   return rows.find((r) => r.primary);
 }

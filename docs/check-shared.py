@@ -13,6 +13,7 @@ COPIES = {
     "sh.js": {"agent-usage", "file-explorer", "git-diff", "git-panel", "go-to-file", "project-search", "spaces-sidebar"},
     "shortcut.js": {"spaces-sidebar", "mark-agents-unread", "file-editor", "file-explorer", "spotify-mini"},
     "model-rules.js": {"agent-usage", "powertools-settings"},
+    "usage-agents.js": {"agent-usage", "powertools-settings"},
 }
 
 

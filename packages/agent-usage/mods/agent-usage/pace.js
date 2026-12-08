@@ -16,6 +16,9 @@ export const HOUR_MS = 3_600_000;
 // project to several hundred percent.
 export const USABLE_DAY_MS = (24 - DAY_START_HOUR) * HOUR_MS;
 const PACE_MAX_DAYS = 10;
+// Copilot's monthly window: the loops below take up to this many days for it (maxDays). The
+// weekly limits keep PACE_MAX_DAYS, as the statusline does.
+export const MONTH_MAX_DAYS = 33;
 // At or over this projected reading the pace is tight.
 export const PACE_TIGHT_AT = 85;
 export const PACE_SEGMENTS = 5;
@@ -46,10 +49,10 @@ export function usableStart(dayMs) {
 }
 
 // Usable milliseconds inside [from, to).
-export function usableMsBetween(from, to) {
+export function usableMsBetween(from, to, maxDays = PACE_MAX_DAYS) {
   let total = 0;
   let day = localMidnight(from);
-  for (let i = 0; i < PACE_MAX_DAYS && day < to; i++) {
+  for (let i = 0; i < maxDays && day < to; i++) {
     const end = nextLocalMidnight(day);
     total += Math.max(0, Math.min(end, to) - Math.max(usableStart(day), from));
     day = end;
@@ -58,10 +61,10 @@ export function usableMsBetween(from, to) {
 }
 
 // The moment at which `ms` of usable time has passed after `from`, or null.
-export function addUsableMs(from, ms) {
+export function addUsableMs(from, ms, maxDays = PACE_MAX_DAYS) {
   let left = ms;
   let day = localMidnight(from);
-  for (let i = 0; i < PACE_MAX_DAYS; i++) {
+  for (let i = 0; i < maxDays; i++) {
     const end = nextLocalMidnight(day);
     const start = Math.max(usableStart(day), from);
     const span = Math.max(0, end - start);
@@ -75,21 +78,21 @@ export function addUsableMs(from, ms) {
 // → null (no reading), { state: "out" }, or { state: "ok", projected, runsOutAt, budgetPerDay,
 // rate }: `rate` is the week's average, in percent per usable millisecond (the floored one).
 // `windowMs`: the limit's window; the statusline's is always a week. Codex's weekly window is
-// measured the same way.
-export function pace(pct, resets, now, windowMs = WEEK_MS) {
+// measured the same way, and Copilot's month with maxDays MONTH_MAX_DAYS.
+export function pace(pct, resets, now, windowMs = WEEK_MS, maxDays = PACE_MAX_DAYS) {
   if (pct == null || !resets || resets <= now) return null;
   if (pct >= 100) return { state: "out" };
   const windowStart = resets - windowMs;
-  const total = usableMsBetween(windowStart, resets);
+  const total = usableMsBetween(windowStart, resets, maxDays);
   if (total <= 0) return null;
-  const elapsed = Math.min(total, Math.max(usableMsBetween(windowStart, now), USABLE_DAY_MS));
+  const elapsed = Math.min(total, Math.max(usableMsBetween(windowStart, now, maxDays), USABLE_DAY_MS));
   const projected = pct * total / elapsed;
   let runsOutAt = null;
   if (projected > 100) {
-    const at = addUsableMs(now, (100 - pct) * elapsed / pct);
+    const at = addUsableMs(now, (100 - pct) * elapsed / pct, maxDays);
     if (at !== null && at < resets) runsOutAt = at;
   }
-  const left = usableMsBetween(now, resets);
+  const left = usableMsBetween(now, resets, maxDays);
   const budgetPerDay = left >= USABLE_DAY_MS ? (100 - pct) * USABLE_DAY_MS / left : null;
   return { state: "ok", projected, runsOutAt, budgetPerDay, rate: pct / elapsed };
 }
@@ -133,17 +136,17 @@ export function burn(week, at, now) {
 }
 
 // The even pace at `t`: the share of the window's usable time gone by then.
-export function evenAt(start, end, t) {
-  const total = usableMsBetween(start, end);
-  return total > 0 ? 100 * usableMsBetween(start, Math.min(Math.max(t, start), end)) / total : 0;
+export function evenAt(start, end, t, maxDays = PACE_MAX_DAYS) {
+  const total = usableMsBetween(start, end, maxDays);
+  return total > 0 ? 100 * usableMsBetween(start, Math.min(Math.max(t, start), end), maxDays) / total : 0;
 }
 
 // Every moment in [from, to] where the even pace or the projection changes slope: the ends,
 // each 08:00 and each midnight. Straight lines between them draw the staircase exactly.
-export function bends(from, to) {
+export function bends(from, to, maxDays = PACE_MAX_DAYS) {
   const out = [from];
   let day = localMidnight(from);
-  for (let i = 0; i < PACE_MAX_DAYS + 1 && day < to; i++) {
+  for (let i = 0; i < maxDays + 1 && day < to; i++) {
     const s = usableStart(day), e = nextLocalMidnight(day);
     if (s > from && s < to) out.push(s);
     if (e > from && e < to) out.push(e);

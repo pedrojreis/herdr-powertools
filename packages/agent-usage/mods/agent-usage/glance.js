@@ -2,20 +2,25 @@
 // the dialog.
 //
 // They never run a collection. Every TICK, while Herdr is the active app, they run the collector's
-// limits step for Claude (`collect.mjs --limits`: the statusline's cache file, a few hundred
+// limits step (`collect.mjs --limits`): for Claude, the statusline's cache file, a few hundred
 // bytes, and limits.json, so the widget believes what the dialog does, a reset of the limit
-// too); without node, they read the cache file and its age themselves. Every CODEX_EVERY, one
-// small `sh` (CODEX_READ) prints the last rate_limits lines of the newest Codex session file, and
-// without one the dialog's snapshot stands in. Every dashboard collection publishes its limits
-// to the widget. Its refresh button reads both agents immediately using the same light poll.
+// too; without node, they read the cache file and its age themselves. For Copilot, its user
+// cache's newest reading (copilot-user-cache.json, a few KB), or the dialog's when newer. Every
+// CODEX_EVERY, one small `sh` (CODEX_READ) prints the last rate_limits lines of the newest Codex
+// session file, and without one the dialog's snapshot stands in. Every dashboard collection
+// publishes its limits to the widget. Its refresh button reads every agent immediately using the
+// same light poll. An agent turned off in Power Tools Settings (usage-agents.js) is not read.
 //
 // Each agent has a row for its most urgent window. Hovering previews its forecast in the shared
-// footer. The rail keeps both icons and percentages, with the full reading on hover.
+// footer. The rail keeps every icon and percentage, with the full reading on hover. With three
+// rows, the layout's `usage-side` block grows from SIDE_H to SIDE_H3 (and back), and only from
+// those heights: a block of another height is the person's, and keeps it.
 
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { readTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, window as app } from "herdr";
 import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor } from "./limits.js";
+import { AGENTS, agentOn } from "./usage-agents.js";
 import { WEEK_MS } from "./pace.js";
 import { sh } from "./sh.js";
 
@@ -25,6 +30,7 @@ const COLLECT = () => `${appHome()}/mods/agent-usage/collect.mjs`;
 const LIMITS_TIMEOUT = 20_000;
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const CODEX_SESSIONS = () => `${home()}/.codex/sessions`;
+const SIDE_ID = "usage-side", SIDE_H = 62, SIDE_H3 = 84;
 const DASHBOARD_LIMITS = "agent-usage.limits";
 const TICK = 60_000;
 const CODEX_EVERY = 5 * 60_000;
@@ -42,8 +48,11 @@ tail -c 524288 "$f" | grep '"rate_limits":{' | tail -n 8`;
 const MONO = () => settings()?.font_family ?? "JetBrains Mono";
 // The agents' own icons, in full color, from the app's home.
 // "other": the models that are neither agent's own vendor's (issue #38), a glyph of this mod's.
-export const ICON = { claude: "icons/claude.svg", codex: "icons/codex.svg", other: "mods/agent-usage/other.svg" };
-export const agentIcon = (agent, size) => image(ICON[agent] ?? ICON.claude).w(size).h(size).flex_none();
+export const ICON = { ...Object.fromEntries(AGENTS.map((a) => [a.id, a.icon])), other: "mods/agent-usage/other.svg" };
+// A one-color glyph (Copilot's, `fill="currentColor"`) is tinted with the theme's text color: as
+// an image it would draw black, unseen on a dark theme.
+const TINT = new Set(AGENTS.filter((a) => a.tint).map((a) => a.id));
+export const agentIcon = (agent, size) => (TINT.has(agent) ? svg(ICON[agent]).text_color(theme().foreground) : image(ICON[agent] ?? ICON.claude)).w(size).h(size).flex_none();
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -64,11 +73,18 @@ function snapshotCodex(s) {
   };
 }
 
+// Copilot's month in the dialog's snapshot, as the limits step gives it.
+function snapshotCopilot(s) {
+  const w = s?.weeks?.copilot;
+  if (!w || w.at == null || w.none) return null;
+  return { at: w.at, pct: w.pct, resets: w.end, start: w.start, entitlement: w.entitlement ?? null, unlimited: false };
+}
+
 export function publishLimits(s) {
   if ((shared(DASHBOARD_LIMITS)?.at ?? 0) >= s.at) return;
   const w = s.weeks.claude;
   const claude = w?.at != null ? { at: w.at, pct: w.pct ?? null, resets: w.end ?? null, samples: w.samples ?? [], fiveHour: w.fiveHour ?? null } : null;
-  setShared(DASHBOARD_LIMITS, { at: s.at, claude, codex: snapshotCodex(s) });
+  setShared(DASHBOARD_LIMITS, { at: s.at, claude, codex: snapshotCodex(s), copilot: snapshotCopilot(s) });
 }
 
 export default class Glance {
@@ -78,6 +94,7 @@ export default class Glance {
     this.codex = null;     // { week, short }: the session file's or the snapshot's, by codexPick
     this.codexKeep = { week: null, short: null }; // codexPick's held readings and resets, by kind
     this.codexAt = 0;
+    this.copilot = null;   // its month: the limits step's or the snapshot's, the newer
     this.dashboardAt = 0;
     this.pollId = 0;
     this.refreshing = false;
@@ -99,6 +116,7 @@ export default class Glance {
     this.reading = update.claude;
     this.codex = update.codex;
     this.codexAt = update.at;
+    if (update.copilot && (update.copilot.at ?? 0) >= (this.copilot?.at ?? 0)) this.copilot = update.copilot;
     return this.updateShown(now);
   }
 
@@ -114,7 +132,13 @@ export default class Glance {
     const dashboardAt = this.dashboardAt;
     try {
       const checkCodex = forceCodex || now - this.codexAt >= CODEX_EVERY;
-      const [local, codex] = await Promise.all([this.readClaude(), checkCodex ? this.readCodex() : this.codex]);
+      const on = (id) => agentOn(shared, id);
+      const step = on("claude") || on("copilot") ? this.readLimits(on) : Promise.resolve(undefined);
+      const [local, codex, copilot] = await Promise.all([
+        on("claude") ? step.then((l) => this.readClaude(l)) : null,
+        !on("codex") ? null : checkCodex ? this.readCodex() : this.codex,
+        on("copilot") ? step.then((l) => this.readCopilot(l)) : null,
+      ]);
       if (this.syncDashboard(Date.now())) cx.notify();
       // A dashboard collection or a manual refresh can finish while a poll is in flight.
       if (id !== this.pollId || dashboardAt !== this.dashboardAt) return;
@@ -126,9 +150,12 @@ export default class Glance {
         if (local.resets === collected?.resets) local.pct = Math.max(local.pct, collected.pct);
         this.reading = local;
       } else this.reading = collected ?? null;
+      if (!on("claude")) this.reading = null;
       this.codex = codex;
+      this.copilot = copilot;
       if (checkCodex) this.codexAt = now;
       if (this.updateShown(Date.now())) cx.notify();
+      await this.fitBlock(cx, this.shown?.length ?? 0);
     } finally {
       if (manual) {
         this.refreshing = false;
@@ -138,7 +165,8 @@ export default class Glance {
   }
 
   updateShown(now) {
-    const shown = widgetRows(this.reading, this.codex, now);
+    const on = (id) => agentOn(shared, id);
+    const shown = widgetRows(on("claude") ? this.reading : null, on("codex") ? this.codex : null, now, on("copilot") && !this.copilot?.unlimited ? this.copilot : null);
     const sig = JSON.stringify(shown);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -146,12 +174,23 @@ export default class Glance {
     return true;
   }
 
+  // The collector's limits step, for the agents that are on: its `limits`, or undefined when it
+  // could not run (no node).
+  async readLimits(on) {
+    try {
+      const flags = ["claude", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
+      const r = await exec("node", [COLLECT(), "--limits", ...flags], { timeout: LIMITS_TIMEOUT });
+      return r.code === 0 ? JSON.parse(r.stdout)?.limits ?? undefined : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   // Claude's reading: the collector's limits step, else the cache file alone (the highest of the
   // window, fromCache).
-  async readClaude() {
+  async readClaude(limits) {
     try {
-      const r = await exec("node", [COLLECT(), "--limits"], { timeout: LIMITS_TIMEOUT });
-      const c = r.code === 0 ? JSON.parse(r.stdout)?.limits?.claude : undefined;
+      const c = limits?.claude;
       if (c === null) return null;
       if (c && typeof c === "object") {
         const w = c.week;
@@ -191,6 +230,24 @@ export default class Glance {
     return { week: pick("week"), short: pick("short") };
   }
 
+  // Copilot's reading: the limits step's (its user cache), or the dialog's when newer.
+  async readCopilot(limits) {
+    const snap = shared(DASHBOARD_LIMITS)?.copilot ?? null;
+    const best = [limits?.copilot, snap, this.copilot].filter(Boolean).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
+    return best ?? null;
+  }
+
+  // The layout's widget block, 62 px, grows to 84 while it shows three rows, and back. Never a
+  // block of another height: its height is the person's. Run in a task, never in a draw.
+  async fitBlock(cx, rows) {
+    const block = find(layout(), SIDE_ID);
+    const px = block?.size?.px;
+    const want = rows >= 3 ? SIDE_H3 : SIDE_H;
+    if (!block || px === want || (px !== SIDE_H && px !== SIDE_H3)) return;
+    await cx.sleep(0);
+    try { run("layout.resize", { id: SIDE_ID, px: want }); } catch {}
+  }
+
   render(_cx) {
     this.syncDashboard(Date.now());
     const rows = this.shown ?? [];
@@ -221,7 +278,7 @@ export default class Glance {
   }
 
   tip(x) {
-    return `${x.label}${x.weekly ? " week" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""}`;
+    return `${x.label}${x.weekly ? " week" : x.month ? " month" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""}`;
   }
 
   side(t, rows, width) {
@@ -236,7 +293,7 @@ export default class Glance {
       const x = rows[0];
       el.child(h_flex().gap(5).items_center()
         .child(agentIcon(x.agent, 12))
-        .child(div().flex_1().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.label))
+        .child(div().flex_1().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.month ? `${x.label} month` : x.label))
         .child(div().font_family(mono).text_size(13).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
       el.child(this.track(t, x, 4, 8));
     } else {

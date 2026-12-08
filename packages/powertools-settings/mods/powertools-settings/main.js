@@ -4,6 +4,7 @@ import { appHome, checking, closeOverlay, pickFolder, props, readTextFile, setti
 import * as apps from "./apps.js";
 import { button, caption, card, heading, icon, input, row, segmented, toggle } from "./ui.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, ruleFor, priceFor, seen as seenList } from "./model-rules.js";
+import { AGENTS, agentKey, agentOn } from "./usage-agents.js";
 
 const FILE = "external-apps.json";
 const DIR = "quick-actions.scriptDir", TIMEOUT = "quick-actions.timeoutMin";
@@ -324,13 +325,23 @@ export default class PowerToolsSettings extends View {
           (v, cx) => { this.setRule(e.key, v === "auto" ? null : v); cx.notify(); }))
         .child(button(t, `${id}-remove`, `Remove ${e.key}`, cx => { this.setRule(e.key, null); this.setPrice(e.key, null); cx.notify(); }, "x")));
     };
+    // One switch an agent (usage-agents.js): off, Agent Usage doesn't read its files or its limit.
+    const agentRows = AGENTS.map(a => {
+      const live = agentOn(shared, a.id);
+      return row(t, a.long, `${a.files}. Its limit: ${a.limit}, by the ${a.window}.`,
+        toggle(t, `agent-${a.id}`, live ? `Stop reading ${a.long}` : `Read ${a.long}`, live,
+          () => setShared(agentKey(a.id), !agentOn(shared, a.id))));
+    });
     return v_flex().w_full().gap(26)
+      .child(v_flex().w_full().child(heading(t, "Agents"))
+        .child(card(t, agentRows))
+        .child(caption(t, "Agent Usage reads an agent when its folder is there, on this computer and connected machines. Turned off, its files aren't read and the widget stops reading its limit; its kept history stays on disk. Changes apply on the next Agent Usage refresh.")))
       .child(card(t, [row(t, "Collect devcontainer usage",
         "Use Docker to find Claude Code and Codex sessions on this computer and connected machines. Changes apply on the next Agent Usage refresh.",
         toggle(t, "collect-devcontainers", on ? "Turn off devcontainer usage collection" : "Turn on devcontainer usage collection", on,
           () => setShared(COLLECT_DEVCONTAINERS, shared(COLLECT_DEVCONTAINERS) === false)))]))
       .child(v_flex().w_full().child(heading(t, "Other models"))
-        .child(caption(t, "Models that aren't Anthropic's through Claude Code or OpenAI's through Codex: Ollama or LM Studio on your own machine, DeepSeek, GLM, a gateway's. Agent Usage counts their tokens in a group of their own, out of the Claude and Codex limits, with dollars only at a price you give. Auto finds the models an agent has no price for. Choose Other for one served under a Claude or OpenAI name, and Claude or Codex for one of theirs served under another name.").pt(0).pb(10))
+        .child(caption(t, "Models that aren't Anthropic's through Claude Code or OpenAI's through Codex: Ollama or LM Studio on your own machine, DeepSeek, GLM, a gateway's. Agent Usage counts their tokens in a group of their own, out of the Claude and Codex limits, with dollars only at a price you give. Auto finds the models an agent has no price for. Choose Other for one served under a Claude or OpenAI name, and Claude or Codex for one of theirs served under another name. Copilot's models always count as Copilot's; its calls on your own key (BYOK) count as other, with no price.").pt(0).pb(10))
         .child(card(t, modelRows)))
       .child(v_flex().w_full().child(heading(t, "Patterns"))
         .child(card(t, [

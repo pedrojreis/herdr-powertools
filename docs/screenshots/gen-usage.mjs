@@ -4,7 +4,8 @@
 //   node gen-usage.mjs <sandbox home>        (the home must have "herdr-app-demo" in its path)
 //
 // Writes, after deleting them: <home>/.claude/projects, <home>/.claude/statusline/.usage-cache.json,
-// <home>/.claude/stats-cache.json, <home>/.codex/sessions, <home>/.local/state/herdr-usage/.
+// <home>/.claude/stats-cache.json, <home>/.codex/sessions, <home>/.copilot/session-state,
+// <home>/.local/state/herdr-usage/.
 // Nothing else. Everything is relative to Date.now(); the rest comes from seeded random numbers
 // keyed by the local date, so two runs on the same day give the same picture.
 //
@@ -82,6 +83,9 @@ function claudeWeights(a) {
     [DEV, 0.025],
     [SCRATCH, 0.015],
   ].filter(([, w]) => w > 0);
+}
+function copilotWeights() {
+  return [[P('nimbus-web'), 0.4], [P('fieldnotes'), 0.3], [P('herdr-app'), 0.2], [P('quarry'), 0.1]];
 }
 function codexWeights(a) {
   return [
@@ -284,6 +288,59 @@ claude.push(claudeSession('live:nimbus', { project: P('nimbus-web'), start: NOW 
 codex.push(codexSession('live:ledger', { project: P('ledger-cli'), start: NOW - 70 * MIN, replies: 0, events: 9999, model: 'gpt-6.2-sol', forks: 1 }));
 codex.push(codexSession('live:quarry', { project: P('quarry'), start: NOW - 52 * MIN, upto: NOW - 26 * MIN, events: 9999, model: 'gpt-6.2-astra', forks: 0, slow: 1.3 }));
 
+// ------------------------------------------------------------ Copilot CLI sessions
+//
+// This month's, since its reset (the 1st, 00:00 UTC): calls of a few models, each costing its
+// premium requests (`cost`), and the quota snapshot on about one call in five.
+
+const COPILOT_MODELS = [['claude-opus-5.5', 0.45, 3], ['gpt-6.2-sol', 0.35, 1], ['gpt-6-luna', 0.2, 0.33]];
+const P_ENTITLEMENT = 1500;
+const P_RESETS = (() => { const t = new Date(NOW); return Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 1); })();
+const P_START = (() => { const t = new Date(P_RESETS); t.setUTCMonth(t.getUTCMonth() - 1); return t.getTime(); })();
+const copilot = [];
+function copilotSession(seed, o) {
+  const r = rng(seed);
+  const calls = [];
+  let t = o.start, ctx = 12000 + Math.floor(r() * 6000);
+  const upto = Math.min(o.upto ?? Infinity, NOW - 75_000);
+  for (let i = 0; i < o.calls && t <= upto; i++) {
+    const [model, , cost] = COPILOT_MODELS.find(([m]) => m === o.model) ?? COPILOT_MODELS[0];
+    const add = Math.round(800 + logn(r, 1800, 0.8));
+    const cr = i === 0 ? 0 : ctx;
+    const out = Math.round(clamp(logn(r, 600, 0.9), 40, 9000));
+    calls.push({ ts: Math.round(t), model, in: add, cr, cw: i === 0 ? ctx : add, out, cost, id: uuid(`${seed}:${i}`) });
+    ctx += add + out;
+    if (ctx > 180000) ctx = 20000;
+    t += (30 + r() * 90) * 1000 + (r() < 0.03 ? (5 + r() * 20) * MIN : 0);
+  }
+  return { id: uuid(seed), project: o.project, start: o.start, calls };
+}
+for (let dm = midnight(P_START); dm <= TODAY; dm = shift(dm, 1)) {
+  const ds = dayStr(dm);
+  const ip = intensity(dm, 'codex');
+  const rp = rng(`pday:${ds}`);
+  for (let total = 0, n = 0, target = Math.round(ip * 160); total < target; n++) {
+    const size = Math.round(clamp(logn(rp, 40, 0.8), 6, 200));
+    total += size;
+    const start = at(dm, pick(rp, HOURS), Math.floor(rp() * 60));
+    if (start > NOW || start < P_START) continue;
+    const model = pick(rp, COPILOT_MODELS.map(([m, w]) => [m, w]));
+    const s = copilotSession(`p:${ds}:${n}`, { project: pick(rp, copilotWeights()), start, calls: size, model });
+    if (s.calls.length) copilot.push(s);
+  }
+}
+copilot.push(copilotSession('live:fieldnotes', { project: P('fieldnotes'), start: NOW - 40 * MIN, upto: NOW - 6 * MIN, calls: 9999, model: 'claude-opus-5.5' }));
+// The month's reading at each call: what every call so far cost, scaled to where a month heading
+// for about 80% stands now (set below, with the limits' helpers).
+const pCalls = copilot.flatMap((s) => s.calls).sort((a, b) => a.ts - b.ts);
+const P_PEAKS = [71, 100, 64, 88, 52, 93, 77, 60, 81, 45, 69, 90]; // the earlier months, newest first
+const copilotMonths = {};
+P_PEAKS.forEach((peak, i) => {
+  const t = new Date(P_RESETS); t.setUTCMonth(t.getUTCMonth() - 1 - i);
+  const resets = t.getTime(), from = new Date(resets); from.setUTCMonth(from.getUTCMonth() - 1);
+  copilotMonths[String(resets)] = [[from.getTime() + 9 * DAY, Math.round(peak * 0.3)], [from.getTime() + 20 * DAY, Math.round(peak * 0.7)], [resets - 2 * DAY, peak]];
+});
+
 // ------------------------------------------------------------ the limits
 
 // Usable time, as pace.js counts it: 08:00 to midnight, local.
@@ -296,6 +353,13 @@ function usable(from, to) {
   return total;
 }
 function paceFraction(start, end) { return Math.min(1, Math.max(usable(start, NOW), 16 * HOUR) / usable(start, end)); }
+
+{
+  const P_PCT = clamp(Math.round(80 * paceFraction(P_START, P_RESETS)), 5, 75);
+  const total = pCalls.reduce((a, c) => a + c.cost, 0) || 1;
+  let used = 0;
+  for (const c of pCalls) { used += c.cost; c.pct = Math.round(10 * P_PCT * used / total) / 10; }
+}
 
 // Cumulative cost over sorted [ts, cost]: W(t), the cost in (from, t].
 function cumulative(items) {
@@ -438,14 +502,15 @@ for (let dm = S_FROM; dm < H_FROM; dm = shift(dm, 1)) {
 // ------------------------------------------------------------ writing
 
 const rm = (p) => fs.rmSync(p, { recursive: true, force: true });
-for (const p of ['.claude/projects', '.claude/statusline/.usage-cache.json', '.claude/stats-cache.json', '.codex/sessions', '.local/state/herdr-usage']) rm(path.join(HOME, p));
+for (const p of ['.claude/projects', '.claude/statusline/.usage-cache.json', '.claude/stats-cache.json', '.codex/sessions', '.copilot/session-state', '.local/state/herdr-usage']) rm(path.join(HOME, p));
 const files = [];
 function put(file, lines, mtime) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   files.push([file, mtime]);
 }
-const encode = (p) => p.replace(/[/._]/g, '-');
+// As Claude Code names a project's folder; a Windows path's `\` and `:` too.
+const encode = (p) => p.replace(/[/\\._:]/g, '-');
 const VERSION = '2.3.14';
 const branchOf = (title) => (title ? 'feat/' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) : 'main');
 
@@ -501,6 +566,22 @@ for (const s of codex) {
   for (const f of s.forks) write(f.id, { session_id: s.id, forked_from_id: s.id, source: { subagent: { thread_spawn: { parent_thread_id: s.id } } }, thread_source: 'subagent' }, 'gpt-6-luna', f.events);
 }
 
+for (const s of copilot) {
+  const ev = (type, ts, data) => ({ type, data, id: uuid(`${s.id}:${type}:${ts}`), timestamp: iso(ts), parentId: null });
+  const lines = [ev('session.start', s.start - 3000, { sessionId: s.id, version: 1, producer: 'copilot-agent', copilotVersion: '1.0.121', startTime: iso(s.start - 3000), context: { cwd: s.project, gitRoot: s.project, branch: 'main' } })];
+  s.calls.forEach((c, i) => {
+    lines.push(ev('session.usage_record', c.ts, { usage: {
+      model: c.model, inputTokens: c.in + c.cr + c.cw, outputTokens: c.out, cacheReadTokens: c.cr, cacheWriteTokens: c.cw, reasoningTokens: Math.floor(c.out / 3),
+      cost: c.cost, isByok: false, initiator: 'user', accounting: { sourceSessionId: s.id, sequence: i + 1, usageId: c.id } } }));
+    if (rng(`snap:${c.id}`)() < 0.2 || i === s.calls.length - 1) {
+      lines.push(ev('model.model_call_success', c.ts + 400, { quotaSnapshots: { premium_interactions: {
+        isUnlimitedEntitlement: false, entitlementRequests: P_ENTITLEMENT, usedRequests: Math.round(c.pct * P_ENTITLEMENT / 100), usageAllowedWithExhaustedQuota: true,
+        overage: 0, overageAllowedWithExhaustedQuota: true, remainingPercentage: Math.round((100 - c.pct) * 10) / 10, resetDate: iso(P_RESETS) } } }));
+    }
+  });
+  put(path.join(HOME, '.copilot', 'session-state', s.id, 'events.jsonl'), lines, s.calls[s.calls.length - 1].ts);
+}
+
 // Files in time order, each with the time of its last line (the glance takes the newest Codex file).
 for (const [f, m] of files) fs.utimesSync(f, new Date(m), new Date(m));
 
@@ -520,7 +601,9 @@ const state = path.join(HOME, '.local', 'state', 'herdr-usage');
 fs.mkdirSync(state, { recursive: true });
 fs.writeFileSync(path.join(state, 'history.json'), JSON.stringify({ v: 1, rows, sessions: sessRows }));
 fs.writeFileSync(path.join(state, 'limits.json'), JSON.stringify({ v: 1, claudeWeeks, codexWeeks }));
+fs.writeFileSync(path.join(state, 'copilot.json'), JSON.stringify({ v: 1, months: copilotMonths }));
 
 const replies = claude.reduce((a, s) => a + s.all.length, 0), events = codex.reduce((a, s) => a + s.all.length, 0);
 console.log(`gen-usage: ${HOME}: ${claude.length} Claude sessions (${replies} replies), ${codex.length} Codex sessions (${events} events), ` +
-  `${rows.length} history rows, ${activity.length} stats days; Claude week ${C_PCT}%, Codex week ${X_PCT}%`);
+  `${copilot.length} Copilot sessions (${pCalls.length} calls), ${rows.length} history rows, ${activity.length} stats days; ` +
+  `Claude week ${C_PCT}%, Codex week ${X_PCT}%, Copilot month ${pCalls.length ? pCalls[pCalls.length - 1].pct : 0}%`);
