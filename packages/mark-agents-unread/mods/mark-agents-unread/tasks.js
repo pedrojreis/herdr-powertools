@@ -18,6 +18,8 @@ import { sh } from "./sh.js";
 import { KINDS, kindOf, locate, parse, readOutput, windowed, current } from "./task-data.js";
 
 const EVERY_MS = 4000;
+// The home folder with forward slashes, as the script's globs want it on Windows too.
+const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 
 // Arguments: home, then per agent: key, needle, where (task-data.js, `locate`), last stamp.
 // Prints one line per agent: `key \t same`, `key \t none` or `key \t size|path \t line`.
@@ -59,7 +61,7 @@ export class TaskReader {
   // The agents whose log can be found: on this computer, of a harness that keeps tasks.
   wanted() {
     const terms = new Map(terminals().map((t) => [t.address, t]));
-    const root = String(home() ?? "").replace(/\\/g, "/");
+    const root = homeDir();
     const items = [];
     for (const a of agents()) {
       if (a.address.includes("/")) continue;
@@ -83,8 +85,7 @@ export class TaskReader {
     for (const k of [...this.lists.keys()]) if (!keep.has(k)) { this.lists.delete(k); this.stamps.delete(k); dropped = true; }
     if (!want.length) { if (dropped) cx.notify(); return; }
     this.busy = true;
-    const root = String(home() ?? "").replace(/\\/g, "/");
-    const args = [root, ...want.flatMap((w) => [w.address, KINDS[w.kind].needle, w.where, this.stamps.get(w.address) ?? "-"])];
+    const args = [homeDir(), ...want.flatMap((w) => [w.address, KINDS[w.kind].needle, w.where, this.stamps.get(w.address) ?? "-"])];
     cx.spawn(async (cx) => {
       let changed = dropped;
       try {
