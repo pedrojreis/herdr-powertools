@@ -8,15 +8,18 @@
 //   and holds no list.
 // - Claude Code: since its Task tools (TaskCreate, TaskUpdate), a file per task in
 //   `~/.claude/tasks/<session id>/<n>.json` with its `subject` and `status`, which the reading script
-//   joins into one JSON array; before them (or with CLAUDE_CODE_ENABLE_TASKS=0), a `TodoWrite` call,
-//   `"name":"TodoWrite"`, whose `input.todos[]` is the whole list.
+//   joins into one JSON array. Claude Code deletes the files once every task is done: the list is
+//   then rebuilt from the transcript, every TaskCreate result (`"task":{"id"…`, its id and subject)
+//   and TaskUpdate call in order (`replayClaude`). Before them (or with
+//   CLAUDE_CODE_ENABLE_TASKS=0), a `TodoWrite` call, `"name":"TodoWrite"`, whose `input.todos[]` is
+//   the whole list.
 // - Codex: an `update_plan` call, `"name":"update_plan"`, whose `arguments` (a JSON string) has
 //   `plan[]`, the whole plan.
 // A harness that keeps none (Copilot CLI keeps its in an SQLite database) shows none.
 
 export const KINDS = {
   omp: { needle: '"toolName":"todo"\n"customType":"user_todo_edit"', parse: parseOmp },
-  claude: { needle: '"name":"TodoWrite"', parse: parseClaude },
+  claude: { needle: '"name":"TodoWrite"\n"name":"TaskUpdate"\n"task":{"id"', parse: parseClaude, all: replayClaude },
   codex: { needle: '"name":"update_plan"', parse: parseCodex },
 };
 
@@ -54,6 +57,49 @@ export function parseClaude(line) {
   return clean(call?.input?.todos?.map((t) => task(t?.content, t?.status)));
 }
 
+// A Claude Code transcript's task list, from its lines that mention one, in log order: the newest
+// of a TodoWrite list and the Task tools' list. A TaskCreate result adds its task, a TaskUpdate call
+// changes one (`deleted` removes it). A task created once every known one is done starts a new
+// list, as Claude Code does. A line seen twice (a transcript repeats some after compacting)
+// changes nothing.
+export function replayClaude(lines) {
+  if (lines.length === 1 && lines[0].startsWith("[")) return parseClaude(lines[0]);
+  const tasks = new Map();
+  const seen = new Set(); // ids made so far, deleted ones too (ids never come back)
+  let last = null, todo = null;
+  for (const line of lines) {
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    const made = j?.toolUseResult?.task;
+    if (made?.id != null && typeof made.subject === "string") {
+      const id = String(made.id);
+      if (!seen.has(id)) {
+        seen.add(id);
+        if ([...tasks.values()].every((t) => t.status === "completed")) tasks.clear();
+        tasks.set(id, { subject: made.subject, status: "pending" });
+      }
+      last = "tasks";
+      continue;
+    }
+    for (const c of Array.isArray(j?.message?.content) ? j.message.content : []) {
+      if (c?.type !== "tool_use") continue;
+      if (c.name === "TodoWrite" && Array.isArray(c.input?.todos)) { todo = c.input.todos; last = "todo"; }
+      if (c.name === "TaskUpdate" && tasks.has(String(c.input?.taskId))) {
+        const id = String(c.input.taskId), t = tasks.get(id);
+        if (c.input.status === "deleted") tasks.delete(id);
+        else {
+          if (typeof c.input.status === "string") t.status = c.input.status;
+          if (typeof c.input.subject === "string") t.subject = c.input.subject;
+        }
+        last = "tasks";
+      }
+    }
+  }
+  if (last === "todo") return clean(todo.map((t) => task(t?.content, t?.status)));
+  if (last !== "tasks" || !tasks.size) return null;
+  return clean([...tasks].sort((a, b) => Number(a[0]) - Number(b[0])).map(([, t]) => task(t.subject, t.status)));
+}
+
 export function parseCodex(line) {
   const p = JSON.parse(line)?.payload;
   if (p?.name !== "update_plan") return null;
@@ -64,8 +110,12 @@ export function parseCodex(line) {
 
 // The newest list the log lines hold (tab-separated, in log order), or null when none holds one
 // we can read (a tool's start marker, an error result: the list shown stays the last one read).
+// A harness whose list is built from many lines (`all`) gets them all.
 export function parse(kind, lines) {
   if (!lines || !KINDS[kind]) return null;
+  if (KINDS[kind].all) {
+    try { return KINDS[kind].all(lines.split("\t")); } catch { return null; }
+  }
   for (const line of lines.split("\t").reverse()) {
     try {
       const list = KINDS[kind].parse(line);

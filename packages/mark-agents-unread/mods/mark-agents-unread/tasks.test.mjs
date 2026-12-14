@@ -184,3 +184,18 @@ test("parse: the newest line that holds a list, past a start marker or an error 
   assert.deepEqual(parse("omp", [omp, edit, start].join("\t")), [{ text: "Edited", status: "pending" }]);
   assert.equal(parse("omp", [start, error].join("\t")), null);
 });
+
+test("Claude Code: the list rebuilt from the transcript once its task files are gone", () => {
+  const made = (id, subject) => JSON.stringify({ toolUseResult: { task: { id, subject } } });
+  const upd = (taskId, status) => JSON.stringify({ message: { content: [{ type: "tool_use", name: "TaskUpdate", input: { taskId, status } }] } });
+  const run = [made("1", "One"), made("2", "Two"), made("3", "Three"), upd("1", "completed"), upd("2", "in_progress"), upd("3", "deleted")];
+  assert.deepEqual(parse("claude", run.join("\t")), [{ text: "One", status: "done" }, { text: "Two", status: "active" }]);
+  // All done, then repeated after compacting: unchanged.
+  const done = [...run, upd("2", "completed")];
+  const twice = [...done, ...done].join("\t");
+  assert.deepEqual(parse("claude", twice), [{ text: "One", status: "done" }, { text: "Two", status: "done" }]);
+  // A task made once all are done starts a new list.
+  assert.deepEqual(parse("claude", [...done, made("4", "Next")].join("\t")), [{ text: "Next", status: "pending" }]);
+  // A line that only quotes the words (a file being written) changes nothing.
+  assert.equal(parse("claude", JSON.stringify({ message: { content: [{ type: "tool_use", name: "Write", input: { content: '"name":"TaskUpdate"' } }] } })), null);
+});

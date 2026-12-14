@@ -34,7 +34,9 @@ const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 // time), and `sig` the checksum of the 64 bytes before `end`. A log is read on from `end` only
 // while the bytes before it are unchanged: a log rewritten in place, at any size, is read whole.
 // A Claude Code session with task files prints them joined into a JSON array, stamped
-// `t<checksum>||<folder>`. Only POSIX tools, and `tac` or `tail -r` (macOS);
+// `t<checksum>||<folder>`; without them (Claude Code deletes them once all are done), every
+// matching line of its transcript from the start, as the list is rebuilt from them all
+// (task-data.js, `replayClaude`). Only POSIX tools, and `tac` or `tail -r` (macOS);
 // `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as Herdr's environment has them.
 // Plain strings, not a template: the shell's ${...} would be read as JavaScript.
 const SCRIPT = [
@@ -46,7 +48,7 @@ const SCRIPT = [
   "sig() { if [ \"$1\" -le 0 ]; then echo 0; else s=$(($1 - 64)); [ $s -lt 0 ] && s=0; range $s $1 | cksum | tr ' ' .; fi; }",
   "out() { printf '%s\\t%s\\t%s\\n' \"$key\" \"$1\" \"$(tr '\\n' \"$T\" | sed \"s/$T\\$//\")\"; }",
   "while [ $# -ge 4 ]; do",
-  "  key=$1; kind=$2; f=$3; prev=$4; shift 4",
+  "  key=$1; kind=$2; f=$3; prev=$4; all=; shift 4",
   "  case $kind in omp) pat=$po ;; claude) pat=$pc ;; *) pat=$px ;; esac",
   "  case $f in",
   "    @claude:*)",
@@ -57,7 +59,7 @@ const SCRIPT = [
   "        line=\"[$(for j in \"$d\"/*.json; do tr -d '\\r\\n\\t' < \"$j\"; printf ','; done)\"",
   "        printf '%s\\t%s|%s\\t%s]\\n' \"$key\" \"$s\" \"$d\" \"${line%,}\"; continue",
   "      fi",
-  "      f=$(ls \"$c\"/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1) ;;",
+  "      f=$(ls \"$c\"/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1); all=1 ;;",
   "    @codex:*) f=$(ls \"$x\"/sessions/*/*/*/rollout-*-\"${f#@codex:}\".jsonl 2>/dev/null | head -n 1) ;;",
   "  esac",
   "  if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then printf '%s\\tnone\\n' \"$key\"; continue; fi",
@@ -73,7 +75,8 @@ const SCRIPT = [
   "  fi",
   "  s=\"$end|$(sig \"$end\")\"",
   "  if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
-  "  if [ -n \"$inc\" ]; then range \"$was\" \"$end\" | grep -F -- \"$pat\" | tail -n 5 | out \"+$s|$f\"",
+  "  if [ -n \"$all\" ]; then head -c \"$end\" \"$f\" | grep -F -- \"$pat\" | tail -n 2000 | out \"$s|$f\"",
+  "  elif [ -n \"$inc\" ]; then range \"$was\" \"$end\" | grep -F -- \"$pat\" | tail -n 5 | out \"+$s|$f\"",
   "  elif [ \"$end\" = \"$size\" ]; then rev \"$f\" | grep -m 5 -F -- \"$pat\" | rev | out \"$s|$f\"",
   "  else head -c \"$end\" \"$f\" | rev | grep -m 5 -F -- \"$pat\" | rev | out \"$s|$f\"",
   "  fi",
