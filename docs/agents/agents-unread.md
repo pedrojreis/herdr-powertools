@@ -24,6 +24,7 @@ The gallery calls this mod Mark Agents Unread, and the sidebar heading is Agents
 ## Behavior to preserve
 
 - Task reading must stay cheap: one `sh` run per poll for every agent, a log read again only when its stamp changed, and only its end. Never `readTextFile` a session log (they reach 90 MB). No poll while the window is hidden.
+- A task "in progress" is drawn by its agent's status (`drawnStatus()`): a spinner only while it works, blocked while it needs you, a ✕ (stopped) once it stopped. Logs keep the status the agent last wrote, also after an interrupt.
 - An agent is matched only through Revive's labels, never by folder. Only done tasks fold into "N earlier" (`windowed()`). A task's text is never drawn while names are hidden.
 
 - Unread is this mod's alone: Herdr's status is untouched, so the tab bar, the spaces sidebar and the sounds still treat a marked agent as idle.

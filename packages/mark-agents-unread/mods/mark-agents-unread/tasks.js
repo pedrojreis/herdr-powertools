@@ -16,7 +16,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, home, window, checking } from "herdr";
 import { sh } from "./sh.js";
-import { KINDS, kindOf, locate, nextState, readOutput, windowed, current } from "./task-data.js";
+import { KINDS, kindOf, locate, nextState, readOutput, windowed, current, drawnStatus } from "./task-data.js";
 
 const EVERY_MS = 4000;
 // The home folder with forward slashes, as the script's globs want it on Windows too.
@@ -179,6 +179,8 @@ export class TaskView {
     if (status === "done") return slot.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.ansi2));
     if (status === "active") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(900));
     if (status === "blocked") return slot.child(div().size(7).rounded(2).bg(t.blocked));
+    // Begun, and the agent stopped before it finished (drawnStatus).
+    if (status === "stopped") return slot.child(svg("mods/workspace-chrome/x.svg").size(11).text_color(t.muted));
     return slot.child(div().size(9).rounded(2).border_1().border_color(t.dim));
   }
 
@@ -201,22 +203,25 @@ export class TaskView {
         .items_center()
         .text_size(11.5)
         .text_color(t.muted)
-        .child(this.glyph(t, now.status))
+        .child(this.glyph(t, drawnStatus(now.status, a.status)))
         .child(div().flex_1().min_w(0).truncate().child(say(now)))];
     }
     const view = windowed(tasks, this.all[a.address]);
-    const line = (x) => h_flex()
-      .h(22)
-      .gap(7)
-      .pr(8)
-      .flex_none()
-      .items_center()
-      .text_size(12)
-      .child(this.glyph(t, x.status))
-      .child(div().flex_1().min_w(0).truncate()
-        .text_color(x.status === "done" ? t.dim : x.status === "pending" ? t.muted : t.foreground)
-        .when(x.status === "done", (el) => el.line_through())
-        .child(say(x)));
+    const line = (x) => {
+      const st = drawnStatus(x.status, a.status);
+      return h_flex()
+        .h(22)
+        .gap(7)
+        .pr(8)
+        .flex_none()
+        .items_center()
+        .text_size(12)
+        .child(this.glyph(t, st))
+        .child(div().flex_1().min_w(0).truncate()
+          .text_color(st === "done" ? t.dim : st === "pending" || st === "stopped" ? t.muted : t.foreground)
+          .when(st === "done", (el) => el.line_through())
+          .child(say(x)));
+    };
     const more = (id, text, tip) => h_flex()
       .id(`tasks-${id}-${a.address}`)
       .h(22)

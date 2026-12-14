@@ -124,6 +124,14 @@ export function nextState(kind, before, v) {
   return { stamp, tasks, drop: !tasks && !appended && (!v.line || !samePath) };
 }
 
+// How a task is drawn, by its own status and its agent's. A log keeps a task "in progress" when
+// the agent was stopped in the middle of it: in progress is only drawn so while the agent works;
+// while it needs you the task waits on you (blocked), and once it stopped the task is "stopped".
+export function drawnStatus(task, agent) {
+  if (task !== "active" || agent === "working") return task;
+  return agent === "blocked" ? "blocked" : "stopped";
+}
+
 // The task the agent is on: the one in progress or blocked, else the next to do.
 export function current(tasks) {
   return tasks.find((t) => t.status === "active" || t.status === "blocked") ?? tasks.find((t) => t.status === "pending") ?? null;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, kindOf, locate, windowed, current, readOutput, nextState } from "./task-data.js";
+import { parse, kindOf, locate, windowed, current, readOutput, nextState, drawnStatus } from "./task-data.js";
 
 const omp = JSON.stringify({
   type: "message",
@@ -158,4 +158,13 @@ test("nextState: what one read keeps and drops", () => {
   assert.equal(nextState("omp", "10|/a", { stamp: "20|/a", line: "{\"x\":1}" }).drop, false);
   // ... in another log (a new session): the old list goes.
   assert.equal(nextState("omp", "10|/a", { stamp: "20|/b", line: "{\"x\":1}" }).drop, true);
+});
+
+test("drawnStatus: in progress only while the agent works", () => {
+  assert.equal(drawnStatus("active", "working"), "active");
+  assert.equal(drawnStatus("active", "idle"), "stopped");
+  assert.equal(drawnStatus("active", "done"), "stopped");
+  assert.equal(drawnStatus("active", "blocked"), "blocked");
+  assert.equal(drawnStatus("done", "idle"), "done");
+  assert.equal(drawnStatus("pending", "idle"), "pending");
 });
