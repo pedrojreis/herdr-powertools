@@ -22,6 +22,7 @@ const EVERY_MS = 4000;
 const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 
 // Arguments: home, then per agent: key, needle, where (task-data.js, `locate`), last stamp.
+// A Claude Code session with task files prints them, joined into a JSON array, as its line.
 // Prints one line per agent: `key \t same`, `key \t none` or `key \t size|path \t line`.
 // Plain strings, not a template: the shell's ${...} would be read as JavaScript.
 const SCRIPT = [
@@ -29,7 +30,15 @@ const SCRIPT = [
   "while [ $# -ge 4 ]; do",
   "  key=$1; pat=$2; f=$3; prev=$4; shift 4",
   "  case $f in",
-  "    @claude:*) f=$(ls \"$home\"/.claude/projects/*/\"${f#@claude:}\".jsonl 2>/dev/null | head -n 1) ;;",
+  "    @claude:*)",
+  "      id=${f#@claude:}; d=\"$home/.claude/tasks/$id\"",
+  "      if ls \"$d\"/*.json >/dev/null 2>&1; then",
+  "        stamp=\"$(cat \"$d\"/*.json | cksum)|$d\"",
+  "        if [ \"$stamp\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
+  "        line=\"[$(for j in \"$d\"/*.json; do tr -d '\\r\\n' < \"$j\"; printf ','; done)\"",
+  "        printf '%s\\t%s\\t%s]\\n' \"$key\" \"$stamp\" \"${line%,}\"; continue",
+  "      fi",
+  "      f=$(ls \"$home\"/.claude/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1) ;;",
   "    @latest:*) f=$(ls -t \"${f#@latest:}\"/*.jsonl 2>/dev/null | head -n 1) ;;",
   "  esac",
   "  if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then printf '%s\\tnone\\n' \"$key\"; continue; fi",

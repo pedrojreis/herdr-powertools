@@ -4,7 +4,10 @@
 // What each harness writes, and the line of its log that holds the latest whole list:
 // - OMP (oh-my-pi): its `todo` tool's result, `"toolName":"todo"`, whose `details.phases[].tasks[]`
 //   is every task with its status, after each change.
-// - Claude Code: a `TodoWrite` call, `"name":"TodoWrite"`, whose `input.todos[]` is the whole list.
+// - Claude Code: since its Task tools (TaskCreate, TaskUpdate), a file per task in
+//   `~/.claude/tasks/<session id>/<n>.json` with its `subject` and `status`, which the reading script
+//   joins into one JSON array; before them (or with CLAUDE_CODE_ENABLE_TASKS=0), a `TodoWrite` call,
+//   `"name":"TodoWrite"`, whose `input.todos[]` is the whole list.
 // - Codex: an `update_plan` call, `"name":"update_plan"`, whose `arguments` (a JSON string) has
 //   `plan[]`, the whole plan.
 // A harness that keeps none (Copilot CLI keeps its in an SQLite database) shows none.
@@ -36,6 +39,12 @@ export function parseOmp(line) {
 }
 
 export function parseClaude(line) {
+  // The task files, joined: in the order of their ids; a deleted task is left out.
+  if (line.startsWith("[")) {
+    const files = JSON.parse(line);
+    if (!Array.isArray(files)) return null;
+    return clean([...files].sort((a, b) => Number(a?.id) - Number(b?.id)).map((t) => task(t?.subject, t?.status)));
+  }
   const content = JSON.parse(line)?.message?.content;
   if (!Array.isArray(content)) return null;
   const call = content.filter((c) => c?.type === "tool_use" && c?.name === "TodoWrite").at(-1);
@@ -70,15 +79,15 @@ export function kindOf(app) {
 export const ompFolder = (cwd) => `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
 
 // Where an agent's log is, for the reading script: a path, `@claude:<session id>` (a Claude Code
-// transcript, found under ~/.claude/projects) or `@latest:<folder>` (the newest log there).
-// `labels`: its terminal's. The revive mod labels a terminal with its session's log
-// (`revive.transcript`) or id (`revive.session`); without them, OMP's newest log for the folder,
-// only when `alone` (no other OMP agent works in that folder, which would share it).
+// session: its task files, else its transcript under ~/.claude/projects) or `@latest:<folder>` (the
+// newest log there). `labels`: its terminal's. The revive mod labels a terminal with its session's
+// id (`revive.session`) and log (`revive.transcript`); without them, OMP's newest log for the
+// folder, only when `alone` (no other OMP agent works in that folder, which would share it).
 export function locate(kind, labels, cwd, home, alone) {
-  const file = labels?.["revive.transcript"];
-  if (file) return file;
   const session = labels?.["revive.session"];
   if (kind === "claude" && session) return `@claude:${session}`;
+  const file = labels?.["revive.transcript"];
+  if (file) return file;
   if (kind === "omp" && cwd && alone) return `@latest:${home}/.omp/agent/sessions/${ompFolder(cwd)}`;
   return null;
 }

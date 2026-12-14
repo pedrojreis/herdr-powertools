@@ -12,7 +12,7 @@ Keep the familiar Agents sidebar and its priority groups for agents that need at
 
 Click the ring or right-click a row to mark it unread or read. Marking the currently focused agent leaves it marked until the user visits another pane and returns. New work clears the mark. Cmd+Alt+1 through 9 select the corresponding visible agents in list order. Keep Herdr's space grouping, priority sorting, pinning and sub-agent navigation. A pin or unpin shows at once for up to four seconds while `hc label <address> herdr.pinned=1|` is written, and reverts if the write fails.
 
-Under an agent's row, its task list (OMP's todos, Claude Code's TodoWrite list, Codex's plan): whole for the focused agent and a blocked one, done tasks ticked and struck through, folded past 8 lines into "N earlier" and "N more"; one line with the current task for another working agent; a count chip ("2/5", "✓ 3/3") on the row that folds and unfolds it.
+Under an agent's row, its task list (OMP's todos, Claude Code's tasks or TodoWrite list, Codex's plan): whole for the focused agent and a blocked one, done tasks ticked and struck through, folded past 8 lines into "N earlier" and "N more"; one line with the current task for another working agent; a count chip ("2/5", "✓ 3/3") on the row that folds and unfolds it.
 
 ## Built from
 
@@ -22,7 +22,7 @@ Install `mods/mark-agents-unread/`, merge the package keys, and point the person
 
 Keep unread as a presentation state. Preserve the core's status and notifications. A popup temporarily taking focus does not count as visiting another pane. Allow ten seconds of readable layout on a reconnecting machine before dropping a missing agent's mark. Closing an idle agent ends its terminal.
 
-Read the task lists from the agents' session logs with one `sh` run every 4 s: per log, its size, and when it changed its last matching line read from the end (`tac | grep -m 1`), since logs reach tens of MB. Find a log by the terminal's `revive.transcript` or `revive.session` label, else OMP's newest log in `~/.omp/agent/sessions/--<folder>--` when only one OMP agent works there. Skip agents on other machines.
+Read the task lists from the agents' session logs with one `sh` run every 4 s: per log, its size, and when it changed its last matching line read from the end (`tac | grep -m 1`), since logs reach tens of MB. For a Claude Code session read its task files, `~/.claude/tasks/<session id>/*.json` (one per task: `id`, `subject`, `status`), joined, else its transcript's last TodoWrite. Find a log by the terminal's `revive.session` or `revive.transcript` label, else OMP's newest log in `~/.omp/agent/sessions/--<folder>--` when only one OMP agent works there. Skip agents on other machines.
 
 ## Done when
 

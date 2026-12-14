@@ -38,6 +38,17 @@ test("Claude Code: the last TodoWrite call of the line", () => {
   assert.deepEqual(parse("claude", line), [{ text: "First", status: "done" }, { text: "Second", status: "active" }]);
 });
 
+test("Claude Code: its task files, joined, in id order (10 after 9), deleted ones left out", () => {
+  // The shape Claude Code 2.1 writes to ~/.claude/tasks/<session>/<n>.json.
+  const file = (id, subject, status) => ({ id, subject, description: "", activeForm: subject, status, blocks: [], blockedBy: [] });
+  const line = JSON.stringify([file("10", "Last", "pending"), file("1", "Pick food", "completed"), file("2", "Invite", "in_progress"), file("9", "Gone", "deleted")]);
+  assert.deepEqual(parse("claude", line), [
+    { text: "Pick food", status: "done" },
+    { text: "Invite", status: "active" },
+    { text: "Last", status: "pending" },
+  ]);
+});
+
 test("Codex: update_plan's arguments, a JSON string", () => {
   const line = JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "update_plan",
     arguments: JSON.stringify({ plan: [{ step: "Inspect", status: "completed" }, { step: "Patch", status: "pending" }] }) } });
@@ -66,6 +77,8 @@ test("OMP's folder per working folder", () => {
 test("locate: revive's labels first, else OMP's newest log only when alone in the folder", () => {
   assert.equal(locate("omp", { "revive.transcript": "C:\\a\\b.jsonl" }, "C:\\a", "C:/Users/me", false), "C:\\a\\b.jsonl");
   assert.equal(locate("claude", { "revive.session": "abc" }, null, "/h", true), "@claude:abc");
+  // A Claude session goes by its id even with a transcript label: its task files are found by it.
+  assert.equal(locate("claude", { "revive.session": "abc", "revive.transcript": "/t.jsonl" }, null, "/h", true), "@claude:abc");
   assert.equal(locate("omp", {}, "/w/p", "/h", true), "@latest:/h/.omp/agent/sessions/--w-p--");
   assert.equal(locate("omp", {}, "/w/p", "/h", false), null);
   assert.equal(locate("claude", {}, "/w/p", "/h", true), null);
