@@ -3,7 +3,9 @@
 //
 // What each harness writes, and the line of its log that holds the latest whole list:
 // - OMP (oh-my-pi): its `todo` tool's result, `"toolName":"todo"`, whose `details.phases[].tasks[]`
-//   is every task with its status, after each change.
+//   is every task with its status, after each change; and a `/todo` edit by hand, a
+//   `user_todo_edit` entry whose `data.phases` is the same. The tool's start marker matches too,
+//   and holds no list.
 // - Claude Code: since its Task tools (TaskCreate, TaskUpdate), a file per task in
 //   `~/.claude/tasks/<session id>/<n>.json` with its `subject` and `status`, which the reading script
 //   joins into one JSON array; before them (or with CLAUDE_CODE_ENABLE_TASKS=0), a `TodoWrite` call,
@@ -13,7 +15,7 @@
 // A harness that keeps none (Copilot CLI keeps its in an SQLite database) shows none.
 
 export const KINDS = {
-  omp: { needle: '"toolName":"todo"', parse: parseOmp },
+  omp: { needle: '"toolName":"todo"\n"customType":"user_todo_edit"', parse: parseOmp },
   claude: { needle: '"name":"TodoWrite"', parse: parseClaude },
   codex: { needle: '"name":"update_plan"', parse: parseCodex },
 };
@@ -33,7 +35,8 @@ const task = (text, status) => {
 const clean = (list) => (Array.isArray(list) ? list.filter(Boolean) : null);
 
 export function parseOmp(line) {
-  const phases = JSON.parse(line)?.message?.details?.phases;
+  const j = JSON.parse(line);
+  const phases = j?.customType === "user_todo_edit" ? j?.data?.phases : j?.message?.details?.phases;
   if (!Array.isArray(phases)) return null;
   return clean(phases.flatMap((p) => (Array.isArray(p?.tasks) ? p.tasks : []).map((t) => task(t?.content, t?.status))));
 }
@@ -59,11 +62,17 @@ export function parseCodex(line) {
   return clean(args?.plan?.map((t) => task(t?.step, t?.status)));
 }
 
-// The list a log line holds, or null when it holds none we can read (an error result, say: the
-// list shown stays the last one read).
-export function parse(kind, line) {
-  if (!line || !KINDS[kind]) return null;
-  try { return KINDS[kind].parse(line); } catch { return null; }
+// The newest list the log lines hold (tab-separated, in log order), or null when none holds one
+// we can read (a tool's start marker, an error result: the list shown stays the last one read).
+export function parse(kind, lines) {
+  if (!lines || !KINDS[kind]) return null;
+  for (const line of lines.split("\t").reverse()) {
+    try {
+      const list = KINDS[kind].parse(line);
+      if (list) return list;
+    } catch { /* not this one */ }
+  }
+  return null;
 }
 
 // Which harness an agent runs: the label the Revive mod leaves, else what the agent reports.
@@ -92,9 +101,9 @@ export function locate(kind, labels) {
 
 // What an open list shows, in at most `max` lines, its "N earlier" and "N more" lines included.
 // Every task while they fit. Past that, early on, the first lines and "N more"; further in, the
-// current task and the next two, as many done ones above them as fit, and "N earlier" for the
-// rest. Only done tasks fold into "N earlier": an unfinished task before the current one stays in
-// view, even when the list then runs longer. `all`: the person asked for the whole list.
+// current task and the next two, as many tasks above them as fit, and "N earlier" for the rest:
+// the earlier ones by position, done or not (`earlier()` says which). `all`: the person asked for
+// the whole list.
 export function windowed(tasks, all = false, max = 8) {
   const n = tasks.length;
   if (all || n <= max) return { earlier: 0, shown: tasks, more: 0 };
@@ -103,9 +112,19 @@ export function windowed(tasks, all = false, max = 8) {
   const here = cur < 0 ? n : cur;
   if (here + 3 <= max - 1) return { earlier: 0, shown: tasks.slice(0, max - 1), more: n - (max - 1) };
   const to = Math.min(n, here + 3);
-  const leadingDone = tasks.findIndex((t) => t.status !== "done");
-  const from = Math.min(to - (max - 1 - (to < n ? 1 : 0)), leadingDone < 0 ? n : leadingDone);
+  const from = to - (max - 1 - (to < n ? 1 : 0));
   return { earlier: from, shown: tasks.slice(from, to), more: n - to };
+}
+
+// The "N earlier" line: its text, and its tooltip, each task with its mark. Unfinished ones are
+// counted in the text, so a fold never passes them off as done.
+export function earlier(tasks) {
+  const open = tasks.filter((t) => t.status !== "done").length;
+  const mark = { done: "✓", active: "◐", blocked: "■", pending: "○" };
+  return {
+    text: open ? `${tasks.length} earlier, ${open} not done` : `${tasks.length} earlier`,
+    tip: tasks.map((t) => `${mark[t.status] ?? "○"} ${t.text}`).join("\n"),
+  };
 }
 
 // What one read of an agent's log does to what is kept for it. `before`: its stamp so far (or
@@ -118,7 +137,7 @@ export function nextState(kind, before, v) {
   if (v === "none") return { stamp: null, tasks: null, drop: true };
   const appended = v.stamp.startsWith("+");
   const stamp = appended ? v.stamp.slice(1) : v.stamp;
-  const path = (x) => x.slice(x.indexOf("|"));
+  const path = (x) => x.split("|").slice(2).join("|");
   const samePath = typeof before === "string" && path(before) === path(stamp);
   const tasks = parse(kind, v.line);
   return { stamp, tasks, drop: !tasks && !appended && (!v.line || !samePath) };
@@ -138,7 +157,7 @@ export function current(tasks) {
 }
 
 // The reading script's output, one line per agent: `key \t same`, `key \t none`, or
-// `key \t <stamp> \t <log line>` (the stamp is the log's size and path: a change means read again).
+// `key \t <stamp> \t <log lines>` (the stamp is `<end>|<sig>|<path>`: a change means read again).
 export function readOutput(stdout) {
   const out = new Map();
   for (const raw of stdout.split("\n")) {

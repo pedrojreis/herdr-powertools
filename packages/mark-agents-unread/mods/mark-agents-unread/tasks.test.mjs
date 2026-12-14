@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, kindOf, locate, windowed, current, readOutput, nextState, drawnStatus } from "./task-data.js";
+import { parse, kindOf, locate, windowed, current, readOutput, nextState, drawnStatus, earlier } from "./task-data.js";
 
 const omp = JSON.stringify({
   type: "message",
@@ -110,17 +110,19 @@ test("windowed: all done, the last ones show under N earlier", () => {
   assert.deepEqual([v.earlier, v.shown.length, v.more], [5, 7, 0]);
 });
 
-test("windowed: only done tasks fold into N earlier", () => {
-  // Task 9 of 12 started with 1-8 still to do: none of them is folded as done.
+test("windowed: unfinished tasks before the current one fold too, within 8 lines, and say so", () => {
+  // Task 9 of 12 started with 1-8 still to do.
   const tasks = list(12, 0).map((t, i) => ({ ...t, status: i === 8 ? "active" : "pending" }));
   const v = windowed(tasks);
-  assert.equal(v.earlier, 0);
   assert.ok(v.shown.some((x) => x.status === "active"));
-  // Done ones before the current one still fold, but no further than the first unfinished one.
-  const mixed = list(12, 8).map((t, i) => (i === 3 ? { ...t, status: "pending" } : t));
-  const w = windowed(mixed);
-  assert.equal(w.earlier, 3);
-  assert.ok(mixed.slice(0, w.earlier).every((x) => x.status === "done"));
+  assert.equal((v.earlier ? 1 : 0) + v.shown.length + (v.more ? 1 : 0), 8);
+  const e = earlier(tasks.slice(0, v.earlier));
+  assert.equal(e.text, "5 earlier, 5 not done");
+  assert.ok(e.tip.split("\n").every((l) => l.startsWith("○ ")));
+  // All done: the plain count, each ticked.
+  const done = earlier(list(3, 3));
+  assert.equal(done.text, "3 earlier");
+  assert.equal(done.tip, "✓ t0\n✓ t1\n✓ t2");
 });
 
 test("windowed: the whole list when asked", () => {
@@ -143,21 +145,21 @@ test("readOutput: same, none, and a stamp with its line (tabs inside the line ke
 test("nextState: what one read keeps and drops", () => {
   const line = omp;
   // Unchanged: nothing moves.
-  assert.deepEqual(nextState("omp", "10|/a", "same"), { stamp: "10|/a", tasks: null, drop: false });
+  assert.deepEqual(nextState("omp", "10|s1|/a", "same"), { stamp: "10|s1|/a", tasks: null, drop: false });
   // No log any more: forget it all.
-  assert.deepEqual(nextState("omp", "10|/a", "none"), { stamp: null, tasks: null, drop: true });
+  assert.deepEqual(nextState("omp", "10|s1|/a", "none"), { stamp: null, tasks: null, drop: true });
   // A list read: kept, with the new stamp.
-  const read = nextState("omp", undefined, { stamp: "10|/a", line });
-  assert.equal(read.stamp, "10|/a");
+  const read = nextState("omp", undefined, { stamp: "10|s1|/a", line });
+  assert.equal(read.stamp, "10|s1|/a");
   assert.equal(read.tasks.length, 3);
   // Appended lines without a list: the list stays, the stamp moves on.
-  assert.deepEqual(nextState("omp", "10|/a", { stamp: "+20|/a", line: "" }), { stamp: "20|/a", tasks: null, drop: false });
+  assert.deepEqual(nextState("omp", "10|s1|/a", { stamp: "+20|s2|/a", line: "" }), { stamp: "20|s2|/a", tasks: null, drop: false });
   // Read whole without a list: it goes.
-  assert.equal(nextState("omp", "10|/a", { stamp: "20|/a", line: "" }).drop, true);
+  assert.equal(nextState("omp", "10|s1|/a", { stamp: "20|s2|/a", line: "" }).drop, true);
   // A line it can't read in the same log (an error result): the list stays.
-  assert.equal(nextState("omp", "10|/a", { stamp: "20|/a", line: "{\"x\":1}" }).drop, false);
+  assert.equal(nextState("omp", "10|s1|/a", { stamp: "20|s2|/a", line: "{\"x\":1}" }).drop, false);
   // ... in another log (a new session): the old list goes.
-  assert.equal(nextState("omp", "10|/a", { stamp: "20|/b", line: "{\"x\":1}" }).drop, true);
+  assert.equal(nextState("omp", "10|s1|/a", { stamp: "20|s2|/b", line: "{\"x\":1}" }).drop, true);
 });
 
 test("drawnStatus: in progress only while the agent works", () => {
@@ -167,4 +169,18 @@ test("drawnStatus: in progress only while the agent works", () => {
   assert.equal(drawnStatus("active", "blocked"), "blocked");
   assert.equal(drawnStatus("done", "idle"), "done");
   assert.equal(drawnStatus("pending", "idle"), "pending");
+});
+
+test("OMP: a /todo edit by hand is a list too", () => {
+  const line = JSON.stringify({ type: "custom", customType: "user_todo_edit", data: { phases: [{ name: "P", tasks: [{ content: "Kept", status: "completed" }, { content: "Next", status: "pending" }] }] } });
+  assert.deepEqual(parse("omp", line), [{ text: "Kept", status: "done" }, { text: "Next", status: "pending" }]);
+});
+
+test("parse: the newest line that holds a list, past a start marker or an error after it", () => {
+  const start = JSON.stringify({ type: "custom", customType: "tool_execution_start", data: { toolName: "todo" } });
+  const error = JSON.stringify({ message: { toolName: "todo", isError: true } });
+  const edit = JSON.stringify({ type: "custom", customType: "user_todo_edit", data: { phases: [{ tasks: [{ content: "Edited", status: "pending" }] }] } });
+  assert.equal(parse("omp", [edit, omp, start, error].join("\t")).length, 3);
+  assert.deepEqual(parse("omp", [omp, edit, start].join("\t")), [{ text: "Edited", status: "pending" }]);
+  assert.equal(parse("omp", [start, error].join("\t")), null);
 });

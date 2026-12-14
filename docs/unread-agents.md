@@ -19,9 +19,9 @@ One command can be bound in `keys.json`: `mark-agents-unread.toggle` marks the a
 
 ## Agent tasks
 
-The task list an agent keeps while it works shows under its row: OMP's todos, Claude Code's tasks (TaskCreate, or the older TodoWrite list) and Codex's plan.
+The task list an agent keeps while it works shows under its row: OMP's todos (also when you edit them with `/todo`), Claude Code's tasks (TaskCreate, or the older TodoWrite list) and Codex's plan.
 
-- **The agent you are looking at, and one that needs you,** show the whole list: done tasks ticked and struck through, the one in progress with a spinner, the rest still to do. Past 8 lines the oldest done tasks fold into "N earlier" (hover it to read them, click it for the whole list), and the end into "N more".
+- **The agent you are looking at, and one that needs you,** show the whole list: done tasks ticked and struck through, the one in progress with a spinner, the rest still to do. Past 8 lines the earliest tasks fold into "N earlier", which says how many of them aren't done (hover it to read them, click it for the whole list), and the end into "N more".
 - **Any other agent** shows one line under its row while it works, the task it is on, and only its count on its row ("2/5", "✓ 3/3") once it is done.
 - **The count on the row** shows or folds the list by hand.
 - **A task the agent stopped in the middle of** shows a ✕: a log keeps it "in progress" after the agent was interrupted, so the spinner shows only while the agent works.
