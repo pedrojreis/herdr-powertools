@@ -22,7 +22,7 @@ Install `mods/mark-agents-unread/`, merge the package keys, and point the person
 
 Keep unread as a presentation state. Preserve the core's status and notifications. A popup temporarily taking focus does not count as visiting another pane. Allow ten seconds of readable layout on a reconnecting machine before dropping a missing agent's mark. Closing an idle agent ends its terminal.
 
-Read the task lists from the agents' session logs with one `sh` run every 4 s: per log, its size, and when it changed its last matching line read from the end (`tac | grep -m 1`), since logs reach tens of MB. For a Claude Code session read its task files, `~/.claude/tasks/<session id>/*.json` (one per task: `id`, `subject`, `status`), joined, else its transcript's last TodoWrite. Find a log by the terminal's `revive.session` or `revive.transcript` label, else OMP's newest log in `~/.omp/agent/sessions/--<folder>--` when only one OMP agent works there. Skip agents on other machines.
+Read the task lists from the agents' session logs with one `sh` run every 4 s while the window shows, with POSIX tools (`tac` or macOS's `tail -r`): the first read of a log takes its last matching complete line from the end, since logs reach tens of MB; later reads only the complete lines appended. Find the session by the Revive mod's terminal labels: Claude Code's `revive.session` (its task files `~/.claude/tasks/<id>/*.json`, one per task: `id`, `subject`, `status`, joined; else its transcript's last TodoWrite), Codex's `revive.session` (`~/.codex/sessions/*/*/*/rollout-*-<id>.jsonl`), OMP's `revive.transcript`; honour `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. Without the labels show nothing. Skip agents on other machines.
 
 ## Done when
 

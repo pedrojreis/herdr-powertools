@@ -1,10 +1,11 @@
-// Agent tasks: the task list each coding agent keeps (OMP's todos, Claude Code's TodoWrite, Codex's
+// Agent tasks: the task list each coding agent keeps (OMP's todos, Claude Code's tasks, Codex's
 // plan), drawn under the agent's row. `TaskReader` reads them, `TaskView` draws them.
 //
 // Reading: every 4 s while the window shows, one `sh` run looks at the log of every agent on this
-// computer whose log it can find (task-data.js, `locate`). It reads a log again only when its size
-// changed, and then only its last list, reading the file from its end (`tac | grep -m 1`): OMP's
-// logs reach tens of MB. Agents on other machines show no tasks.
+// computer whose log it can find (task-data.js, `locate`). The first read of a log takes its last
+// list, reading the file from its end (`tac`, or `tail -r` on macOS); after that only the complete
+// lines appended since are read. OMP's logs reach tens of MB. Agents on other machines show no
+// tasks.
 //
 // Drawing: the agent you are looking at, and one that needs you, show their whole list (folded past
 // 8 lines: task-data.js, `windowed`); another agent shows one line, the task it is on, while it
@@ -15,52 +16,74 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, home, window, checking } from "herdr";
 import { sh } from "./sh.js";
-import { KINDS, kindOf, locate, parse, readOutput, windowed, current } from "./task-data.js";
+import { KINDS, kindOf, locate, nextState, readOutput, windowed, current } from "./task-data.js";
 
 const EVERY_MS = 4000;
 // The home folder with forward slashes, as the script's globs want it on Windows too.
 const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 
 // Arguments: home, then per agent: key, needle, where (task-data.js, `locate`), last stamp.
-// A Claude Code session with task files prints them, joined into a JSON array, as its line.
-// Prints one line per agent: `key \t same`, `key \t none` or `key \t size|path \t line`.
+// Prints one line per agent: `key \t same`, `key \t none`, or `key \t stamp \t line`, the stamp
+// starting with `+` when only appended lines were read (an empty line then means nothing new).
+// A log's stamp is `<end>|<path>`, where `end` is where its last complete line ends: a line still
+// being written is read next time. A Claude Code session with task files prints them joined into a
+// JSON array as its line, with their checksum as its stamp. Only POSIX tools, and `tac` or
+// `tail -r` (macOS); `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as Herdr's environment has them.
 // Plain strings, not a template: the shell's ${...} would be read as JavaScript.
 const SCRIPT = [
   "home=$1; shift",
+  "c=${CLAUDE_CONFIG_DIR:-$home/.claude}; x=${CODEX_HOME:-$home/.codex}",
+  "if command -v tac >/dev/null 2>&1; then rev() { tac -- \"$1\"; }; else rev() { tail -r -- \"$1\"; }; fi",
   "while [ $# -ge 4 ]; do",
   "  key=$1; pat=$2; f=$3; prev=$4; shift 4",
   "  case $f in",
   "    @claude:*)",
-  "      id=${f#@claude:}; d=\"$home/.claude/tasks/$id\"",
+  "      id=${f#@claude:}; d=\"$c/tasks/$id\"",
   "      if ls \"$d\"/*.json >/dev/null 2>&1; then",
-  "        stamp=\"$(cat \"$d\"/*.json | cksum)|$d\"",
+  "        stamp=\"t$(cat \"$d\"/*.json | cksum | tr ' ' .)|$d\"",
   "        if [ \"$stamp\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
   "        line=\"[$(for j in \"$d\"/*.json; do tr -d '\\r\\n' < \"$j\"; printf ','; done)\"",
   "        printf '%s\\t%s\\t%s]\\n' \"$key\" \"$stamp\" \"${line%,}\"; continue",
   "      fi",
-  "      f=$(ls \"$home\"/.claude/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1) ;;",
-  "    @latest:*) f=$(ls -t \"${f#@latest:}\"/*.jsonl 2>/dev/null | head -n 1) ;;",
+  "      f=$(ls \"$c\"/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1) ;;",
+  "    @codex:*) f=$(ls \"$x\"/sessions/*/*/*/rollout-*-\"${f#@codex:}\".jsonl 2>/dev/null | head -n 1) ;;",
   "  esac",
   "  if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then printf '%s\\tnone\\n' \"$key\"; continue; fi",
-  "  stamp=\"$(stat -c %s -- \"$f\")|$f\"",
+  "  size=$(wc -c < \"$f\" | tr -d ' ')",
+  "  case $size in ''|*[!0-9]*) printf '%s\\tnone\\n' \"$key\"; continue ;; esac",
+  "  end=$size; part=",
+  "  if [ \"$size\" -gt 0 ] && [ \"$(tail -c 1 \"$f\" | od -An -tx1 | tr -d ' \\n')\" != 0a ]; then",
+  "    end=$((size - $(tail -n 1 \"$f\" | wc -c | tr -d ' '))); part=1",
+  "  fi",
+  "  stamp=\"$end|$f\"",
   "  if [ \"$stamp\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
-  "  line=$(tac -- \"$f\" | grep -m 1 -F -- \"$pat\")",
-  "  printf '%s\\t%s\\t%s\\n' \"$key\" \"$stamp\" \"$line\"",
+  "  was=${prev%%|*}",
+  "  if [ \"${prev#*|}\" = \"$f\" ] && [ \"$was\" -le \"$end\" ] 2>/dev/null; then",
+  "    line=$(tail -c +$((was + 1)) \"$f\" | head -c $((end - was)) | grep -F -- \"$pat\" | tail -n 1)",
+  "    printf '%s\\t+%s\\t%s\\n' \"$key\" \"$stamp\" \"$line\"",
+  "  elif [ -n \"$part\" ]; then",
+  "    line=$(rev \"$f\" | tail -n +2 | grep -m 1 -F -- \"$pat\")",
+  "    printf '%s\\t%s\\t%s\\n' \"$key\" \"$stamp\" \"$line\"",
+  "  else",
+  "    line=$(rev \"$f\" | grep -m 1 -F -- \"$pat\")",
+  "    printf '%s\\t%s\\t%s\\n' \"$key\" \"$stamp\" \"$line\"",
+  "  fi",
   "done",
 ].join("\n");
 
 export class TaskReader {
   constructor() {
     this.lists = new Map(); // agent address -> [{ text, status }]
-    this.stamps = new Map(); // agent address -> its log's size and path when last read
+    this.stamps = new Map(); // agent address -> its log's stamp when last read
     this.busy = false;
   }
 
-  // From `init`: reads now, then every 4 s while the window shows. Not in a check.
+  // From `init`: reads now and every 4 s, while the window shows. Not in a check.
   start(cx) {
     if (checking()) return;
-    this.poll(cx);
-    cx.timer.every(EVERY_MS, (cx) => { if (window()?.visible !== false) this.poll(cx); });
+    const tick = (cx) => { if (window()?.visible !== false) this.poll(cx); };
+    tick(cx);
+    cx.timer.every(EVERY_MS, tick);
   }
 
   get(address) {
@@ -70,20 +93,15 @@ export class TaskReader {
   // The agents whose log can be found: on this computer, of a harness that keeps tasks.
   wanted() {
     const terms = new Map(terminals().map((t) => [t.address, t]));
-    const root = homeDir();
-    const items = [];
+    const out = [];
     for (const a of agents()) {
       if (a.address.includes("/")) continue;
-      const term = terms.get(a.address);
-      const labels = term?.labels ?? {};
+      const labels = terms.get(a.address)?.labels ?? {};
       const kind = kindOf(labels["revive.agent"] || a.app || a.program?.key);
-      if (kind) items.push({ a, kind, labels, cwd: term?.cwd ?? null });
+      const where = kind && locate(kind, labels);
+      if (where) out.push({ address: a.address, kind, where });
     }
-    const perFolder = new Map();
-    for (const x of items) if (x.kind === "omp" && x.cwd) perFolder.set(x.cwd, (perFolder.get(x.cwd) ?? 0) + 1);
-    return items
-      .map((x) => ({ address: x.a.address, kind: x.kind, where: locate(x.kind, x.labels, x.cwd, root, perFolder.get(x.cwd) === 1) }))
-      .filter((w) => w.where);
+    return out;
   }
 
   poll(cx) {
@@ -91,7 +109,8 @@ export class TaskReader {
     const want = this.wanted();
     const keep = new Set(want.map((w) => w.address));
     let dropped = false;
-    for (const k of [...this.lists.keys()]) if (!keep.has(k)) { this.lists.delete(k); this.stamps.delete(k); dropped = true; }
+    for (const k of [...this.stamps.keys()]) if (!keep.has(k)) this.stamps.delete(k);
+    for (const k of [...this.lists.keys()]) if (!keep.has(k)) { this.lists.delete(k); dropped = true; }
     if (!want.length) { if (dropped) cx.notify(); return; }
     this.busy = true;
     const args = [homeDir(), ...want.flatMap((w) => [w.address, KINDS[w.kind].needle, w.where, this.stamps.get(w.address) ?? "-"])];
@@ -102,17 +121,11 @@ export class TaskReader {
         const out = readOutput(r.stdout ?? "");
         for (const w of want) {
           const v = out.get(w.address);
-          if (v === undefined || v === "same") continue;
-          if (v === "none") {
-            this.stamps.delete(w.address);
-            if (this.lists.delete(w.address)) changed = true;
-            continue;
-          }
-          this.stamps.set(w.address, v.stamp);
-          const tasks = parse(w.kind, v.line);
-          if (tasks) { this.lists.set(w.address, tasks); changed = true; }
-          // A new log with no list yet (a new session in the same terminal): its old list goes.
-          else if (!v.line && this.lists.delete(w.address)) changed = true;
+          const next = nextState(w.kind, this.stamps.get(w.address), v);
+          if (next.stamp) this.stamps.set(w.address, next.stamp);
+          else this.stamps.delete(w.address);
+          if (next.tasks) { this.lists.set(w.address, next.tasks); changed = true; }
+          else if (next.drop && this.lists.delete(w.address)) changed = true;
         }
       } catch { /* no shell, or it timed out: try again next time */ }
       this.busy = false;

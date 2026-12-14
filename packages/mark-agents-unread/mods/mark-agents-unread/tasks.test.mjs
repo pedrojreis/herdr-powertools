@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, kindOf, ompFolder, locate, windowed, current, readOutput } from "./task-data.js";
+import { parse, kindOf, locate, windowed, current, readOutput, nextState } from "./task-data.js";
 
 const omp = JSON.stringify({
   type: "message",
@@ -69,19 +69,18 @@ test("kindOf: the harness from what the agent reports", () => {
   assert.equal(kindOf(null), null);
 });
 
-test("OMP's folder per working folder", () => {
-  assert.equal(ompFolder("C:\\work\\shop"), "--C--work-shop--");
-  assert.equal(ompFolder("/home/me/x"), "--home-me-x--");
-});
-
-test("locate: revive's labels first, else OMP's newest log only when alone in the folder", () => {
-  assert.equal(locate("omp", { "revive.transcript": "C:\\a\\b.jsonl" }, "C:\\a", "C:/Users/me", false), "C:\\a\\b.jsonl");
-  assert.equal(locate("claude", { "revive.session": "abc" }, null, "/h", true), "@claude:abc");
-  // A Claude session goes by its id even with a transcript label: its task files are found by it.
-  assert.equal(locate("claude", { "revive.session": "abc", "revive.transcript": "/t.jsonl" }, null, "/h", true), "@claude:abc");
-  assert.equal(locate("omp", {}, "/w/p", "/h", true), "@latest:/h/.omp/agent/sessions/--w-p--");
-  assert.equal(locate("omp", {}, "/w/p", "/h", false), null);
-  assert.equal(locate("claude", {}, "/w/p", "/h", true), null);
+test("locate: from the labels Revive writes; nothing without them", () => {
+  // OMP: Revive records its log.
+  assert.equal(locate("omp", { "revive.agent": "omp", "revive.session": "01a2", "revive.transcript": "C:\\s\\x.jsonl" }), "C:\\s\\x.jsonl");
+  // Claude Code: its id, even with a transcript label (its task files are found by it).
+  assert.equal(locate("claude", { "revive.agent": "claude", "revive.session": "abc-1" }), "@claude:abc-1");
+  assert.equal(locate("claude", { "revive.session": "abc-1", "revive.transcript": "/t.jsonl" }), "@claude:abc-1");
+  // Codex: Revive records only its id, no transcript.
+  assert.equal(locate("codex", { "revive.agent": "codex", "revive.session": "019a-77", "revive.transcript": "" }), "@codex:019a-77");
+  // No labels, or an id that isn't one: no guess.
+  assert.equal(locate("omp", {}), null);
+  assert.equal(locate("codex", {}), null);
+  assert.equal(locate("claude", { "revive.session": "../x y" }), null);
 });
 
 const list = (n, active) => Array.from({ length: n }, (_, i) => ({ text: `t${i}`, status: i < active ? "done" : i === active ? "active" : "pending" }));
@@ -111,6 +110,19 @@ test("windowed: all done, the last ones show under N earlier", () => {
   assert.deepEqual([v.earlier, v.shown.length, v.more], [5, 7, 0]);
 });
 
+test("windowed: only done tasks fold into N earlier", () => {
+  // Task 9 of 12 started with 1-8 still to do: none of them is folded as done.
+  const tasks = list(12, 0).map((t, i) => ({ ...t, status: i === 8 ? "active" : "pending" }));
+  const v = windowed(tasks);
+  assert.equal(v.earlier, 0);
+  assert.ok(v.shown.some((x) => x.status === "active"));
+  // Done ones before the current one still fold, but no further than the first unfinished one.
+  const mixed = list(12, 8).map((t, i) => (i === 3 ? { ...t, status: "pending" } : t));
+  const w = windowed(mixed);
+  assert.equal(w.earlier, 3);
+  assert.ok(mixed.slice(0, w.earlier).every((x) => x.status === "done"));
+});
+
 test("windowed: the whole list when asked", () => {
   assert.equal(windowed(list(12, 8), true).shown.length, 12);
 });
@@ -126,4 +138,24 @@ test("readOutput: same, none, and a stamp with its line (tabs inside the line ke
   assert.equal(out.get("t1"), "same");
   assert.equal(out.get("t2"), "none");
   assert.deepEqual(out.get("t3"), { stamp: "120|C:/x.jsonl", line: "{\"a\":\"b\tc\"}" });
+});
+
+test("nextState: what one read keeps and drops", () => {
+  const line = omp;
+  // Unchanged: nothing moves.
+  assert.deepEqual(nextState("omp", "10|/a", "same"), { stamp: "10|/a", tasks: null, drop: false });
+  // No log any more: forget it all.
+  assert.deepEqual(nextState("omp", "10|/a", "none"), { stamp: null, tasks: null, drop: true });
+  // A list read: kept, with the new stamp.
+  const read = nextState("omp", undefined, { stamp: "10|/a", line });
+  assert.equal(read.stamp, "10|/a");
+  assert.equal(read.tasks.length, 3);
+  // Appended lines without a list: the list stays, the stamp moves on.
+  assert.deepEqual(nextState("omp", "10|/a", { stamp: "+20|/a", line: "" }), { stamp: "20|/a", tasks: null, drop: false });
+  // Read whole without a list: it goes.
+  assert.equal(nextState("omp", "10|/a", { stamp: "20|/a", line: "" }).drop, true);
+  // A line it can't read in the same log (an error result): the list stays.
+  assert.equal(nextState("omp", "10|/a", { stamp: "20|/a", line: "{\"x\":1}" }).drop, false);
+  // ... in another log (a new session): the old list goes.
+  assert.equal(nextState("omp", "10|/a", { stamp: "20|/b", line: "{\"x\":1}" }).drop, true);
 });

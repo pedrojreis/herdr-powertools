@@ -343,6 +343,9 @@ export default class Agents extends View {
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
+    // A kept helper is an agent too: its task count, as on an agent's row.
+    const agent = this.byAddress?.get(k.address);
+    const chip = agent ? this.taskView.chip(t, agent, this.tasks.get(k.address)) : null;
     return h_flex()
       .id(`sub-${k.address}`)
       .pl(28)
@@ -360,6 +363,7 @@ export default class Agents extends View {
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(this.hidden && (k.name || k.template) ? alias.label(k.name || k.template, k.program?.name) : k.name || k.template || k.program?.name || k.address))
+      .when(Boolean(chip), (el) => el.child(chip))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -394,6 +398,8 @@ export default class Agents extends View {
     // A marked idle agent reads as done from here on: its dot, its section, its place.
     let list = raw.map((a) => (a.status === "idle" && unread[a.address] ? { ...a, status: "done", unread: true } : a));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
+    // Agents by address: a kept helper (one with a pane) is drawn by subRow() with its tasks.
+    this.byAddress = new Map(list.map((a) => [a.address, a]));
     const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
@@ -436,7 +442,12 @@ export default class Agents extends View {
       // Its tasks between the row and its helpers (tasks.js).
       const tasks = collapsed ? [] : this.taskView.rows(t, a, this.tasks.get(a.address), { indent: 8, hidden });
       if (helpers.folded) return [r, ...tasks];
-      return [r, ...tasks, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      return [r, ...tasks, ...subs.flatMap((s) => {
+        // A kept helper's tasks under it, lined up with its icon (28 px in, 13 px a tree line).
+        const agent = this.byAddress.get(s.t.address);
+        const own = agent ? this.taskView.rows(t, agent, this.tasks.get(s.t.address), { indent: 28 + 13 * s.lines.length, hidden }) : [];
+        return [this.subRow(t, s, shown, byPriority), ...own];
+      })];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one. Forced open by a

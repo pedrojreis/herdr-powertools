@@ -66,7 +66,7 @@ export function parse(kind, line) {
   try { return KINDS[kind].parse(line); } catch { return null; }
 }
 
-// Which harness an agent runs: the label the revive mod leaves, else what the agent reports.
+// Which harness an agent runs: the label the Revive mod leaves, else what the agent reports.
 export function kindOf(app) {
   const a = String(app ?? "").toLowerCase();
   if (a === "omp" || a.includes("oh-my-pi")) return "omp";
@@ -75,27 +75,26 @@ export function kindOf(app) {
   return null;
 }
 
-// OMP keeps a folder of session logs per working folder: `C:\x\y` is `--C--x-y--`, `/x/y` `--x-y--`.
-export const ompFolder = (cwd) => `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-
-// Where an agent's log is, for the reading script: a path, `@claude:<session id>` (a Claude Code
-// session: its task files, else its transcript under ~/.claude/projects) or `@latest:<folder>` (the
-// newest log there). `labels`: its terminal's. The revive mod labels a terminal with its session's
-// id (`revive.session`) and log (`revive.transcript`); without them, OMP's newest log for the
-// folder, only when `alone` (no other OMP agent works in that folder, which would share it).
-export function locate(kind, labels, cwd, home, alone) {
+// Where an agent's log is, for the reading script, from the labels the Revive mod leaves on its
+// terminal: `revive.session` (its session's id) and, for OMP and other extension agents,
+// `revive.transcript` (its log). A Claude Code session is `@claude:<id>` (its task files, else its
+// transcript under the Claude folder), a Codex one `@codex:<id>` (its rollout under
+// `sessions/YYYY/MM/DD/`), OMP its log's path. Without the labels, null: a guess by folder could
+// read another session's list (a new session has no log yet), and shows nothing instead.
+export function locate(kind, labels) {
   const session = labels?.["revive.session"];
-  if (kind === "claude" && session) return `@claude:${session}`;
+  const safe = typeof session === "string" && /^[\w.-]+$/.test(session) ? session : null;
+  if (kind === "claude" && safe) return `@claude:${safe}`;
+  if (kind === "codex" && safe) return `@codex:${safe}`;
   const file = labels?.["revive.transcript"];
-  if (file) return file;
-  if (kind === "omp" && cwd && alone) return `@latest:${home}/.omp/agent/sessions/${ompFolder(cwd)}`;
-  return null;
+  return kind === "omp" && typeof file === "string" && file ? file : null;
 }
 
 // What an open list shows, in at most `max` lines, its "N earlier" and "N more" lines included.
 // Every task while they fit. Past that, early on, the first lines and "N more"; further in, the
 // current task and the next two, as many done ones above them as fit, and "N earlier" for the
-// rest. `all`: the person asked for the whole list.
+// rest. Only done tasks fold into "N earlier": an unfinished task before the current one stays in
+// view, even when the list then runs longer. `all`: the person asked for the whole list.
 export function windowed(tasks, all = false, max = 8) {
   const n = tasks.length;
   if (all || n <= max) return { earlier: 0, shown: tasks, more: 0 };
@@ -104,8 +103,25 @@ export function windowed(tasks, all = false, max = 8) {
   const here = cur < 0 ? n : cur;
   if (here + 3 <= max - 1) return { earlier: 0, shown: tasks.slice(0, max - 1), more: n - (max - 1) };
   const to = Math.min(n, here + 3);
-  const from = to - (max - 1 - (to < n ? 1 : 0));
+  const leadingDone = tasks.findIndex((t) => t.status !== "done");
+  const from = Math.min(to - (max - 1 - (to < n ? 1 : 0)), leadingDone < 0 ? n : leadingDone);
   return { earlier: from, shown: tasks.slice(from, to), more: n - to };
+}
+
+// What one read of an agent's log does to what is kept for it. `before`: its stamp so far (or
+// undefined); `v`: what the script printed for it (`readOutput`). Returns `{ stamp, tasks, drop }`:
+// the stamp to keep (null: forget it), the new list (null: none read), and whether the list
+// shown so far goes. Nothing new appended keeps it; a log read whole with no list, or a list it
+// can't read in another log than before (a new session in the same terminal), drops it.
+export function nextState(kind, before, v) {
+  if (v === undefined || v === "same") return { stamp: before ?? null, tasks: null, drop: false };
+  if (v === "none") return { stamp: null, tasks: null, drop: true };
+  const appended = v.stamp.startsWith("+");
+  const stamp = appended ? v.stamp.slice(1) : v.stamp;
+  const path = (x) => x.slice(x.indexOf("|"));
+  const samePath = typeof before === "string" && path(before) === path(stamp);
+  const tasks = parse(kind, v.line);
+  return { stamp, tasks, drop: !tasks && !appended && (!v.line || !samePath) };
 }
 
 // The task the agent is on: the one in progress or blocked, else the next to do.

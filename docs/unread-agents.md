@@ -25,7 +25,7 @@ The task list an agent keeps while it works shows under its row: OMP's todos, Cl
 - **Any other agent** shows one line under its row while it works, the task it is on, and only its count on its row ("2/5", "✓ 3/3") once it is done.
 - **The count on the row** shows or folds the list by hand.
 
-The lists are read from the agents' own session logs on this computer, every 4 seconds while Herdr's window shows. An agent is matched to its log by the labels the Revive mod (from the Herdr gallery) leaves on its terminal; without them, only OMP is found, by its working folder, and only when no other OMP agent works in the same folder. Agents on other machines, and Copilot CLI (which keeps its list in a database), show no tasks. Claude Code loads its task tools only when it decides a job needs them, so many Claude sessions keep no list. On Windows reading the logs takes Git for Windows. While names are hidden a task reads "Task 1", "Task 2".
+The lists are read from the agents' own session logs on this computer, every 4 seconds while Herdr's window shows. An agent is matched to its log by the labels the Revive mod (from the Herdr gallery) leaves on its terminal: without Revive no agent shows tasks. Claude Code's and Codex's folders are found where Herdr's environment says (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), else in your home folder. Agents on other machines, and Copilot CLI (which keeps its list in a database), show no tasks. Claude Code loads its task tools only when it decides a job needs them, so many Claude sessions keep no list. A helper agent with a pane of its own shows its tasks under its row too. On Windows reading the logs takes Git for Windows. While names are hidden a task reads "Task 1", "Task 2".
 
 ---
 
