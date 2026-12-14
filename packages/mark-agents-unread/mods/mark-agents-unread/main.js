@@ -13,6 +13,7 @@ import Menu from "./menu.js";
 import { KEY as UNREAD, marks, toggle } from "./unread.js";
 import * as pins from "./pins.js";
 import * as alias from "./alias.js";
+import { TaskReader, TaskView } from "./tasks.js";
 
 const MOD = "mark-agents-unread";
 // How long a marked agent must be missing, its machine's layout readable, before its mark goes.
@@ -131,6 +132,9 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     this.writingPins = new Set(); // addresses whose pin this copy is writing now: one write per row
+    // Each agent's task list (tasks.js): read from its session log, drawn under its row.
+    this.tasks = new TaskReader();
+    this.taskView = new TaskView();
     // Background work: not in a check, which would leave the loop and the timer stranded.
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -141,6 +145,7 @@ export default class Agents extends View {
     });
     // The ages move on: redrawn only while the window shows and there are agents (as sheet-side).
     cx.timer.every(30000, (cx) => { if (window()?.visible && agents().length) cx.notify(); });
+    this.tasks.start(cx);
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -428,8 +433,10 @@ export default class Agents extends View {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const helpers = helpersOf(a, subs);
       const r = row(a, i, subs, helpers);
-      if (helpers.folded) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      // Its tasks between the row and its helpers (tasks.js).
+      const tasks = collapsed ? [] : this.taskView.rows(t, a, this.tasks.get(a.address), { indent: 8, hidden });
+      if (helpers.folded) return [r, ...tasks];
+      return [r, ...tasks, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one. Forced open by a
@@ -569,6 +576,7 @@ export default class Agents extends View {
       const shownMore = hidden && more ? alias.label(more, a.program?.name) : more;
       const shownMachine = hidden && machine ? alias.machine(machine) : machine;
       const tip = [hidden ? alias.project(a.space_name || "") : a.space_name, shownMore, shownMachine].filter(Boolean).join(" · ");
+      const chip = this.taskView.chip(t, a, this.tasks.get(a.address));
       return h_flex()
         .id(`ag-${a.address}`)
         .h(30)
@@ -595,6 +603,7 @@ export default class Agents extends View {
           .child(div().min_w(0).max_w(full && more ? 112 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(shownName))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${shownMore}`))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(shownMachine)))
+        .when(Boolean(chip), el => el.child(chip))
         .when(subs.length > 0, el => el.child(fold(a, subs, helpers)))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered === a.address && closable, el => el.child(close))

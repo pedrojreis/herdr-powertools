@@ -17,6 +17,16 @@ One command can be bound in `keys.json`: `mark-agents-unread.toggle` marks the a
 
 **Jump to an agent:** Cmd+Alt+1 to Cmd+Alt+9 go to the first to ninth agent, in the order the list draws them.
 
+## Agent tasks
+
+The task list an agent keeps while it works shows under its row: OMP's todos, Claude Code's TodoWrite list and Codex's plan.
+
+- **The agent you are looking at, and one that needs you,** show the whole list: done tasks ticked and struck through, the one in progress with a spinner, the rest still to do. Past 8 lines the oldest done tasks fold into "N earlier" (hover it to read them, click it for the whole list), and the end into "N more".
+- **Any other agent** shows one line under its row while it works, the task it is on, and only its count on its row ("2/5", "✓ 3/3") once it is done.
+- **The count on the row** shows or folds the list by hand.
+
+The lists are read from the agents' own session logs on this computer, every 4 seconds while Herdr's window shows. An agent is matched to its log by the labels the Revive mod (from the Herdr gallery) leaves on its terminal; without them, only OMP is found, by its working folder, and only when no other OMP agent works in the same folder. Agents on other machines, and Copilot CLI (which keeps its list in a database), show no tasks. On Windows reading the logs takes Git for Windows. While names are hidden a task reads "Task 1", "Task 2".
+
 ---
 
 [Back to the README](../README.md)
