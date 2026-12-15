@@ -706,8 +706,11 @@ export default class Spaces extends View {
     const flat = top.flatMap(spread);
     const emitted = new Set(flat.map((r) => r.w.id));
     for (const r of list) if (!emitted.has(r.w.id)) flat.push(r);
-    // The order this screen draws, folded folders included: the agents' order follows it.
-    this.drawnOrder = flat.map((r) => r.w.id);
+    // The order this screen draws, folded folders included: the agents' order follows it. `grouped()`
+    // draws this computer's spaces first, then each other machine's, by name (a stable sort keeps
+    // each machine's own order).
+    const on = (r) => r.w.machine ?? "";
+    this.drawnOrder = [...flat].sort((a, b) => (on(a) === on(b) ? 0 : !on(a) ? -1 : !on(b) ? 1 : on(a) < on(b) ? -1 : 1)).map((r) => r.w.id);
     this.targets ??= new Map();
     this.syncing ??= new Map();
     const readySet = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name ?? ""));
