@@ -706,6 +706,8 @@ export default class Spaces extends View {
     const flat = top.flatMap(spread);
     const emitted = new Set(flat.map((r) => r.w.id));
     for (const r of list) if (!emitted.has(r.w.id)) flat.push(r);
+    // The order this screen draws, folded folders included: the agents' order follows it.
+    this.drawnOrder = flat.map((r) => r.w.id);
     this.targets ??= new Map();
     this.syncing ??= new Map();
     const readySet = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name ?? ""));
@@ -1492,10 +1494,13 @@ export default class Spaces extends View {
     this.showAgents = under();
     if (this.showAgents) {
       this.agentsUnder.prepare();
-      if (!checking()) this.agentsUnder.prune(sp);
+      if (!checking()) {
+        this.agentsUnder.prune(sp);
+        this.agentsUnder.wake(cx);
+      }
     }
     const list = this.grouped(t, collapsed);
-    if (this.showAgents) setAgentOrder(agentOrder(this.agentsUnder.groups, sp.map((s) => s.id)));
+    if (this.showAgents) setAgentOrder(agentOrder(this.agentsUnder.groups, this.drawnOrder ?? sp.map((s) => s.id)));
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {

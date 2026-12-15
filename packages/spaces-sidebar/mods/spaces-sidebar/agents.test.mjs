@@ -22,6 +22,12 @@ test("a kept helper is drawn in its parent's tree, not as an agent of its own", 
   assert.deepEqual([...groups.get("a").map((a) => a.address)], ["t1"]);
 });
 
+test("a pinned kept helper keeps a row of its own, as in the agents list", () => {
+  const list = [agent("t1", "a"), agent("t2", "a", { pinned: true })];
+  const groups = bySpace(list, [live("t2", "t1")]);
+  assert.deepEqual([...groups.get("a").map((a) => a.address)], ["t2", "t1"]);
+});
+
 test("the order follows the sidebar's spaces, then spaces it doesn't list, folded ones included", () => {
   const groups = bySpace([agent("t1", "b"), agent("t2", "a"), agent("t3", "c"), agent("t4", "a", { pinned: true })], []);
   assert.deepEqual([...agentOrder(groups, ["a", "b"])], ["t4", "t2", "t1", "t3"]);

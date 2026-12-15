@@ -2,8 +2,8 @@
 //
 //   { address: { left } }   left: another pane has had the focus since the mark
 //
-// The list draws a marked idle agent as done. Herdr's own status doesn't change, so the
-// tab bar and the spaces sidebar still show it idle. The list drops a mark once it has
+// The list draws a marked idle agent as done, and so does the spaces sidebar. Herdr's own
+// status doesn't change, so the tab bar and the sounds still treat it as idle. The list drops a mark once it has
 // served (settle() in main.js); the row's dot, its menu and the key command set and clear it.
 
 import { shared, setShared, agents } from "herdr";

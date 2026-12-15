@@ -38,13 +38,14 @@ export function urgency(id, bySpace, unread) {
 }
 
 // The agents grouped by space, in the order of `list` with pinned ones first, leaving out kept
-// helpers (a helper with a pane is in agents() too): its parent's tree draws it.
+// helpers (a helper with a pane is in agents() too): its parent's tree draws it. A pinned one keeps
+// its own row too, as in the agents list.
 // `all`: terminals(). Exported for the tests.
 export function bySpace(list, all) {
   const nested = new Set(list.flatMap((a) => tree(all, a.address).map((s) => s.t.address)));
   const out = new Map();
   for (const a of list) {
-    if (nested.has(a.address)) continue;
+    if (!a.pinned && nested.has(a.address)) continue;
     if (!out.has(a.space)) out.set(a.space, []);
     out.get(a.space).push(a);
   }
@@ -52,8 +53,9 @@ export function bySpace(list, all) {
   return out;
 }
 
-// The agent order (setAgentOrder()): every space's agents, the spaces in `order` (the sidebar's
-// order is the real one), then those of spaces not listed there. Folded or not.
+// The agent order (setAgentOrder()): every space's agents, the spaces in `order` (the order this
+// sidebar draws, which another screen's moves can leave apart from spaces()), then those of spaces
+// not listed there. Folded or not.
 export function agentOrder(groups, order) {
   const seen = new Set(order);
   return [...order, ...[...groups.keys()].filter((id) => !seen.has(id))].flatMap((id) => (groups.get(id) ?? []).map((a) => a.address));
@@ -79,6 +81,18 @@ export class UnderSpaces {
     this.choices = helperChoices();
     this.shown = focused()?.agent ?? null;
     this.hidden = namesHidden();
+  }
+
+  // Wakes this view once the instant look of a pin still unwritten has ended (agent-pins.js): the
+  // agents list's own wake redraws only that list. The request stays, for the list to write.
+  wake(cx) {
+    const at = pins.nextExpiry();
+    if (at === null || at === this.pinWake) return;
+    this.pinWake = at;
+    cx.spawn(async (cx) => {
+      await cx.sleep(Math.max(0, at - Date.now()) + 20);
+      cx.notify();
+    });
   }
 
   count(id) {

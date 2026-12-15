@@ -34,7 +34,7 @@ The gallery calls this mod Mark Agents Unread, and the sidebar heading is Agents
 - A task "in progress" is drawn by its agent's status (`drawnStatus()`): a spinner only while it works, blocked while it needs you, a ✕ (stopped) once it stopped. Logs keep the status the agent last wrote, also after an interrupt.
 - Session matching is local and never based on the working folder. Don't carry a cached list across a known process or session change. The list stays within 8 lines (`windowed()`): tasks before the window fold into "N earlier" by position, done or not, and the line says how many aren't done, its tooltip marking each (`earlier()`). Folding only done ones overflowed with unfinished tasks before the current one. A task's text is never drawn while names are hidden.
 
-- Unread is this mod's alone: Herdr's status is untouched, so the tab bar, the spaces sidebar and the sounds still treat a marked agent as idle.
+- Unread is kept by this mod: Herdr's status is untouched, so the tab bar and the sounds still treat a marked agent as idle. Only `spaces-sidebar` reads the marks too, and counts a marked agent as done (its space's number, a folded folder, its own rows under the space).
 - Only an idle agent can be marked. A mark goes when the agent is focused again after another pane had the focus, when the agent is no longer idle, or by hand. Marking the agent being looked at must not clear at once: that is what `left` is for.
 - `left` turns true only while another pane is known to have the focus. With no focused pane (a popup, a terminal block) nothing changes.
 - A mark whose agent is not listed is dropped only after its machine's layout has been readable for 10 seconds. Before that the agent may only be unlisted while a layout loads.
