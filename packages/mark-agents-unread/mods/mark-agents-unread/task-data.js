@@ -177,20 +177,19 @@ export function earlier(tasks) {
   };
 }
 
-// What one read of an agent's log does to what is kept for it. `before`: its stamp so far (or
-// undefined); `v`: what the script printed for it (`readOutput`). Returns `{ stamp, tasks, drop }`:
+// What a completed read does to the cached list. `before` is the previous stamp; `v` is
+// `same`, `none`, or the collected scan with its parsed tasks. Returns `{ stamp, tasks, drop }`:
 // the stamp to keep (null: forget it), the new list (null: none read), and whether the list
 // shown so far goes. Nothing new appended keeps it; a log read whole with no list, or a list it
 // can't read in another log than before (a new session in the same terminal), drops it.
-export function nextState(kind, before, v) {
+export function nextState(before, v) {
   if (v === undefined || v === "same") return { stamp: before ?? null, tasks: null, drop: false };
   if (v === "none") return { stamp: null, tasks: null, drop: true };
   const appended = v.stamp.startsWith("+");
   const stamp = appended ? v.stamp.slice(1) : v.stamp;
   const path = (x) => x.split("|").slice(2).join("|");
   const samePath = typeof before === "string" && path(before) === path(stamp);
-  const tasks = parse(kind, v.line);
-  return { stamp, tasks, drop: !tasks && !appended && (!v.line || !samePath) };
+  return { stamp, tasks: v.tasks, drop: !v.tasks && !appended && (!v.matched || !samePath) };
 }
 
 // How a task is drawn, by its own status and its agent's. A log keeps a task "in progress" when
@@ -207,7 +206,7 @@ export function current(tasks) {
 }
 
 // The reading script's output, one line per agent: `key \t same`, `key \t none`, or
-// `key \t <stamp> \t <log lines>` (the stamp is `<end>|<sig>|<path>`: a change means read again).
+// `key \t <stamp> \t <next offset or -> \t <record bytes>`.
 export function readOutput(stdout) {
   const out = new Map();
   for (const raw of stdout.split("\n")) {
@@ -218,7 +217,10 @@ export function readOutput(stdout) {
     const rest = raw.slice(a + 1);
     if (rest === "same" || rest === "none") { out.set(key, rest); continue; }
     const b = rest.indexOf("\t");
-    out.set(key, b < 0 ? { stamp: rest, line: "" } : { stamp: rest.slice(0, b), line: rest.slice(b + 1) });
+    const c = rest.indexOf("\t", b + 1);
+    if (b < 0 || c < 0) continue;
+    const next = rest.slice(b + 1, c);
+    if (next === "-" || /^[1-9]\d*$/.test(next)) out.set(key, { stamp: rest.slice(0, b), next, line: rest.slice(c + 1) });
   }
   return out;
 }

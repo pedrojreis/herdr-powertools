@@ -16,76 +16,123 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, home, window, checking } from "herdr";
 import { sh } from "./sh.js";
-import { KINDS, kindOf, locate, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
+import { KINDS, kindOf, locate, parse, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
 
 const EVERY_MS = 4000;
 // The home folder with forward slashes, as the script's globs want it on Windows too.
 const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 
-// Arguments: home, the omp, claude and codex needles (each a newline-separated list of fixed
-// strings: a line holding any of them may hold a list), then per agent: key, kind, where
-// (task-data.js, `locate`), and the first two fields of its last stamp (or `-`).
-// Prints one line per agent: `key \t same`, `key \t none`, or `key \t stamp \t lines`, where
-// `lines` are up to 5 matching log lines in log order, tab-separated (JSON lines hold no raw tab):
-// the reader takes the newest one that parses, as a tool's start marker or an error result also
-// matches. The stamp starts with `+` when only appended lines were read.
+// The shell returns pages of matching records: newest first for snapshots, oldest first for
+// Claude replay. `skip` is a byte offset in that filtered stream, with tabs ending records.
+// A page can end inside a record, but not inside a UTF-8 character. The per-call byte budget
+// leaves room for headers under exec's 8 MiB stdout limit, even with a full batch.
+const PAGE_BYTES = 128 * 1024;
+const BATCH_AGENTS = 32;
 // A log's stamp is `<end>|<sig>|<path>`: `end` is where its last complete line ends, found within
 // the bytes counted (a line still being written, or one finished after the count, is read next
-// time), and `sig` the checksum of the 64 bytes before `end`. A log is read on from `end` only
-// while the bytes before it are unchanged: a log rewritten in place, at any size, is read whole.
+// time), and `sig` the checksum of the 64 bytes before `end`. Reuse an offset only for the same
+// path and matching checksum. The stamp starts with `+` when only appended lines were read.
 // A Claude Code session with task files prints them joined into a JSON array, stamped
 // `t<checksum>||<folder>`; without them (Claude Code deletes them once all are done), every
 // matching line of its transcript from the start, as the list is rebuilt from them all
-// (task-data.js, `replayClaude`). Only POSIX tools, and `tac` or `tail -r` (macOS);
-// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as Herdr's environment has them.
+// (task-data.js, `replayClaude`). After a replay, an append with no new task record doesn't
+// require another one. The script uses shell tools from macOS, Linux or Git for Windows.
 // Plain strings, not a template: the shell's ${...} would be read as JavaScript.
 const SCRIPT = [
-  "home=$1; po=$2; pc=$3; px=$4; shift 4; T=$(printf '\\t')",
+  "home=$1; po=$2; pc=$3; px=$4; shift 4; LC_ALL=C; export LC_ALL; NL=$(printf '\\n.'); NL=${NL%.}",
   "c=${CLAUDE_CONFIG_DIR:-$home/.claude}; x=${CODEX_HOME:-$home/.codex}",
   "if command -v tac >/dev/null 2>&1; then rev() { tac \"$@\"; }; else rev() { tail -r \"$@\"; }; fi",
   // Bytes [from, to) of $f; the checksum of the 64 before `n`.
   "range() { tail -c +$(($1 + 1)) \"$f\" | head -c $(($2 - $1)); }",
   "sig() { if [ \"$1\" -le 0 ]; then echo 0; else s=$(($1 - 64)); [ $s -lt 0 ] && s=0; range $s $1 | cksum | tr ' ' .; fi; }",
-  "out() { printf '%s\\t%s\\t%s\\n' \"$key\" \"$1\" \"$(tr '\\n' \"$T\" | sed \"s/$T\\$//\")\"; }",
-  "while [ $# -ge 4 ]; do",
-  "  key=$1; kind=$2; f=$3; prev=$4; all=; shift 4",
+  "bytes() { stat -c %s -- \"$f\" 2>/dev/null || stat -f %z -- \"$f\"; }",
+  `page() { awk -v skip="$skip" -v limit=${PAGE_BYTES} -v records="$1" '
+    {
+      row = $0 "\\t"
+      if (skip >= length(row)) { skip -= length(row); next }
+      if (skip) { row = substr(row, skip + 1); skip = 0 }
+      if (records && ++n > records) { more = 1; exit }
+      room = limit - sent
+      if (length(row) > room) {
+        while (room > 0 && substr(row, room + 1, 1) ~ /[\\200-\\277]/) room--
+        row = substr(row, 1, room)
+        more = 1
+      }
+      printf "%s", row
+      sent += length(row)
+      if (more) exit
+    }
+    END { printf "\\n%s", more ? sent : "-" }
+  '; }`,
+  "out() { n=${2##*\"$NL\"}; [ \"$n\" = - ] || n=$((skip + n)); printf '%s\\t%s\\t%s\\t%s\\n' \"$key\" \"$1\" \"$n\" \"${2%\"$NL\"*}\"; }",
+  "while [ $# -ge 5 ]; do",
+  "  key=$1; kind=$2; f=$3; prev=$4; skip=$5; all=; shift 5",
   "  case $kind in omp) pat=$po ;; claude) pat=$pc ;; *) pat=$px ;; esac",
   "  case $f in",
   "    @claude:*)",
   "      id=${f#@claude:}; d=\"$c/tasks/$id\"",
   "      if ls \"$d\"/*.json >/dev/null 2>&1; then",
-  "        s=\"t$(cat \"$d\"/*.json | cksum | tr ' ' .)|\"",
+  "        s=\"t$(cat \"$d\"/*.json | cksum | tr ' ' .)||$d\"",
   "        if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
   "        line=\"[$(for j in \"$d\"/*.json; do tr -d '\\r\\n\\t' < \"$j\"; printf ','; done)\"",
-  "        printf '%s\\t%s|%s\\t%s]\\n' \"$key\" \"$s\" \"$d\" \"${line%,}\"; continue",
+  "        out \"$s\" \"$(printf '%s]\\n' \"${line%,}\" | page 0)\"; continue",
   "      fi",
   "      f=$(ls \"$c\"/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1); all=1 ;;",
   "    @codex:*) f=$(ls \"$x\"/sessions/*/*/*/rollout-*-\"${f#@codex:}\".jsonl 2>/dev/null | head -n 1) ;;",
   "  esac",
   "  if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then printf '%s\\tnone\\n' \"$key\"; continue; fi",
-  "  size=$(wc -c < \"$f\" | tr -d ' ')",
+  "  size=$(bytes)",
   "  case $size in ''|*[!0-9]*) printf '%s\\tnone\\n' \"$key\"; continue ;; esac",
   // Read on from the last end only while the bytes before it are as they were.
-  "  was=${prev%%|*}; inc=; from=0",
-  "  case $was in ''|*[!0-9]*) ;; *) if [ \"$was\" -le \"$size\" ] && [ \"$(sig \"$was\")\" = \"${prev#*|}\" ]; then inc=1; from=$was; fi ;; esac",
+  "  was=${prev%%|*}; rest=${prev#*|}; inc=; from=0",
+  "  case $was in ''|*[!0-9]*) ;; *) if [ \"${rest#*|}\" = \"$f\" ] && [ \"$was\" -le \"$size\" ] && [ \"$(sig \"$was\")\" = \"${rest%%|*}\" ]; then inc=1; from=$was; fi ;; esac",
   // The end of the last complete line among the bytes counted, not the file as it is now.
   "  end=$size",
   "  if [ \"$size\" -gt 0 ] && [ \"$(range $((size - 1)) \"$size\" | od -An -tx1 | tr -d ' \\n')\" != 0a ]; then",
   "    end=$((size - $(range \"$from\" \"$size\" | tail -n 1 | wc -c | tr -d ' ')))",
   "  fi",
-  "  s=\"$end|$(sig \"$end\")\"",
+  "  s=\"$end|$(sig \"$end\")|$f\"",
   "  if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
-  "  if [ -n \"$all\" ]; then head -c \"$end\" \"$f\" | grep -F -- \"$pat\" | tail -n 2000 | out \"$s|$f\"",
-  "  elif [ -n \"$inc\" ]; then range \"$was\" \"$end\" | grep -F -- \"$pat\" | tail -n 5 | out \"+$s|$f\"",
-  "  elif [ \"$end\" = \"$size\" ]; then rev \"$f\" | grep -m 5 -F -- \"$pat\" | rev | out \"$s|$f\"",
-  "  else head -c \"$end\" \"$f\" | rev | grep -m 5 -F -- \"$pat\" | rev | out \"$s|$f\"",
+  "  if [ -n \"$all\" ]; then",
+  "    if [ \"$skip\" = 0 ] && [ -n \"$inc\" ] && ! range \"$from\" \"$end\" | grep -qF -- \"$pat\"; then out \"+$s\" \"${NL}-\"; continue; fi",
+  "    p=$(head -c \"$end\" \"$f\" | grep -F -- \"$pat\" | page 0)",
+  "  elif [ -n \"$inc\" ]; then",
+  "    s=+$s; p=$(range \"$from\" \"$end\" | rev | grep -F -- \"$pat\" | page 16)",
+  "  elif [ \"$end\" = \"$size\" ]; then",
+  "    p=$(rev \"$f\" | grep -F -- \"$pat\" | page 16)",
+  "    [ \"$(bytes)\" = \"$size\" ] || continue",
+  "  else p=$(head -c \"$end\" \"$f\" | rev | grep -F -- \"$pat\" | page 16)",
   "  fi",
+  "  out \"$s\" \"$p\"",
   "done",
 ].join("\n");
 
 // Windows starts no program whose command line passes 32,767 characters: the agents are read in
 // as many runs as keep each well under it.
 const MAX_ARGS = 20000;
+
+// Collect one complete Claude replay, or stop as soon as the newest readable snapshot is found.
+// A continuation from a changed file must not be joined to the previous page.
+function collect(w, page) {
+  if (!w.page && (page === "same" || page === "none")) return page;
+  if (typeof page !== "object" || (w.page && w.page.stamp !== page.stamp)) return undefined;
+  w.page = page;
+  if (w.kind === "claude") {
+    if (page.line) (w.parts ??= []).push(page.line);
+    if (page.next !== "-") return undefined;
+    const line = w.parts?.join("").slice(0, -1) ?? "";
+    return { stamp: page.stamp, tasks: parse(w.kind, line), matched: Boolean(line) };
+  }
+  const lines = w.tail ? w.tail + page.line : page.line;
+  let from = 0;
+  for (let to; (to = lines.indexOf("\t", from)) >= 0; from = to + 1) {
+    w.matched = true;
+    const tasks = parse(w.kind, lines.slice(from, to));
+    if (tasks) return { stamp: page.stamp, tasks, matched: true };
+  }
+  w.tail = lines.slice(from);
+  if (page.next === "-") return { stamp: page.stamp, tasks: null, matched: Boolean(w.matched) };
+}
 
 export class TaskReader {
   constructor() {
@@ -136,28 +183,41 @@ export class TaskReader {
     const runs = [];
     let run = null, size = 0;
     for (const w of want) {
-      const prev = (this.stamps.get(w.address) ?? "-").split("|").slice(0, 2).join("|");
-      const args = [w.address, w.kind, w.where, prev];
-      const len = args.reduce((n, s) => n + s.length + 4, 0);
-      if (!run || size + len > MAX_ARGS) { run = []; runs.push(run); size = 0; }
-      run.push(...args);
+      w.before = this.stamps.get(w.address);
+      w.args = [w.address, w.kind, w.where, w.before ?? "-"];
+      const len = w.args.reduce((n, s) => n + s.length + 4, 16);
+      if (!run || run.length >= BATCH_AGENTS || size + len > MAX_ARGS) { run = []; runs.push(run); size = 0; }
+      run.push(w);
       size += len;
     }
     cx.spawn(async (cx) => {
       let changed = dropped;
-      for (const args of runs) {
-        try {
-          const r = await sh(["-c", SCRIPT, "sh", ...head, ...args], { timeout: 20000 });
-          const out = readOutput(r.stdout ?? "");
-          for (const w of want) {
-            if (!out.has(w.address)) continue;
-            const next = nextState(w.kind, this.stamps.get(w.address), out.get(w.address));
-            if (next.stamp) this.stamps.set(w.address, next.stamp);
-            else this.stamps.delete(w.address);
-            if (next.tasks) { this.lists.set(w.address, next.tasks); changed = true; }
-            else if (next.drop && this.lists.delete(w.address)) changed = true;
-          }
-        } catch { /* no shell, or it timed out: try again next time */ }
+      for (const run of runs) {
+        let pending = run;
+        while (pending.length && window()?.visible !== false) {
+          try {
+            const args = pending.flatMap((w) => [...w.args, w.page?.next ?? "0"]);
+            const r = await sh(["-c", SCRIPT, "sh", ...head, ...args], { timeout: 20000 });
+            if (r.code !== 0) break;
+            const out = readOutput(r.stdout);
+            const more = [];
+            for (const w of pending) {
+              const page = out.get(w.address);
+              const prior = w.page;
+              const read = collect(w, page);
+              if (read === undefined) {
+                if (w.page !== prior && w.page.next !== "-") more.push(w);
+                continue;
+              }
+              const next = nextState(w.before, read);
+              if (next.stamp) this.stamps.set(w.address, next.stamp);
+              else this.stamps.delete(w.address);
+              if (next.tasks) { this.lists.set(w.address, next.tasks); changed = true; }
+              else if (next.drop && this.lists.delete(w.address)) changed = true;
+            }
+            pending = more;
+          } catch { break; } // no shell, or it timed out: retry next poll
+        }
       }
       this.busy = false;
       if (changed) cx.notify();

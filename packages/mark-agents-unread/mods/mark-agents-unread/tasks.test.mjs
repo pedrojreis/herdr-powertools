@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, kindOf, locate, windowed, current, readOutput, nextState, drawnStatus, earlier } from "./task-data.js";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
+import * as data from "./task-data.js";
+
+const { parse, kindOf, locate, windowed, current, readOutput, nextState, drawnStatus, earlier } = data;
 
 const omp = JSON.stringify({
   type: "message",
@@ -135,31 +142,22 @@ test("current: in progress or blocked, else the next to do", () => {
   assert.equal(current([{ text: "a", status: "done" }]), null);
 });
 
-test("readOutput: same, none, and a stamp with its line (tabs inside the line kept)", () => {
-  const out = readOutput("t1\tsame\nt2\tnone\nt3\t120|C:/x.jsonl\t{\"a\":\"b\tc\"}\n");
+test("readOutput: a page preserves tabs and the offset of its continuation", () => {
+  const out = readOutput("t1\tsame\nt2\tnone\nt3\t120|sig|C:/x.jsonl\t128\t{}\t{\n");
   assert.equal(out.get("t1"), "same");
   assert.equal(out.get("t2"), "none");
-  assert.deepEqual(out.get("t3"), { stamp: "120|C:/x.jsonl", line: "{\"a\":\"b\tc\"}" });
+  assert.deepEqual(out.get("t3"), { stamp: "120|sig|C:/x.jsonl", next: "128", line: "{}\t{" });
 });
 
 test("nextState: what one read keeps and drops", () => {
-  const line = omp;
-  // Unchanged: nothing moves.
-  assert.deepEqual(nextState("omp", "10|s1|/a", "same"), { stamp: "10|s1|/a", tasks: null, drop: false });
-  // No log any more: forget it all.
-  assert.deepEqual(nextState("omp", "10|s1|/a", "none"), { stamp: null, tasks: null, drop: true });
-  // A list read: kept, with the new stamp.
-  const read = nextState("omp", undefined, { stamp: "10|s1|/a", line });
-  assert.equal(read.stamp, "10|s1|/a");
-  assert.equal(read.tasks.length, 3);
-  // Appended lines without a list: the list stays, the stamp moves on.
-  assert.deepEqual(nextState("omp", "10|s1|/a", { stamp: "+20|s2|/a", line: "" }), { stamp: "20|s2|/a", tasks: null, drop: false });
-  // Read whole without a list: it goes.
-  assert.equal(nextState("omp", "10|s1|/a", { stamp: "20|s2|/a", line: "" }).drop, true);
-  // A line it can't read in the same log (an error result): the list stays.
-  assert.equal(nextState("omp", "10|s1|/a", { stamp: "20|s2|/a", line: "{\"x\":1}" }).drop, false);
-  // ... in another log (a new session): the old list goes.
-  assert.equal(nextState("omp", "10|s1|/a", { stamp: "20|s2|/b", line: "{\"x\":1}" }).drop, true);
+  const before = "10|s1|/a";
+  const empty = { tasks: null, matched: false };
+  assert.deepEqual(nextState(before, "same"), { stamp: before, tasks: null, drop: false });
+  assert.deepEqual(nextState(before, "none"), { stamp: null, tasks: null, drop: true });
+  assert.deepEqual(nextState(before, { ...empty, stamp: "+20|s2|/a" }), { stamp: "20|s2|/a", tasks: null, drop: false });
+  assert.equal(nextState(before, { ...empty, stamp: "20|s2|/a" }).drop, true);
+  assert.equal(nextState(before, { ...empty, matched: true, stamp: "20|s2|/a" }).drop, false);
+  assert.equal(nextState(before, { ...empty, matched: true, stamp: "20|s2|/b" }).drop, true);
 });
 
 test("drawnStatus: in progress only while the agent works", () => {
@@ -198,4 +196,80 @@ test("Claude Code: the list rebuilt from the transcript once its task files are 
   assert.deepEqual(parse("claude", [...done, made("4", "Next")].join("\t")), [{ text: "Next", status: "pending" }]);
   // A line that only quotes the words (a file being written) changes nothing.
   assert.equal(parse("claude", JSON.stringify({ message: { content: [{ type: "tool_use", name: "Write", input: { content: '"name":"TaskUpdate"' } }] } })), null);
+});
+
+function taskReader(t, app, session, transcript) {
+  const dir = mkdtempSync(join(tmpdir(), "agent tasks "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const claude = join(dir, "claude").replace(/\\/g, "/");
+  const home = () => dir;
+  const window = () => ({ platform: process.platform === "win32" ? "windows" : process.platform, visible: true });
+  const { sh } = functionsFrom(new URL("./sh.js", import.meta.url), {
+    settings: () => ({}), window,
+    exec: async (cmd, args) => {
+      const { status, stdout, stderr, error } = spawnSync(cmd, args, {
+        encoding: "utf8", timeout: 10000, maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, CLAUDE_CONFIG_DIR: claude },
+      });
+      if (error) throw error;
+      return { code: status, stdout, stderr };
+    },
+  }, ["sh"]);
+  const path = app === "claude" ? `${claude}/projects/test/${session}.jsonl` : join(dir, "omp.jsonl").replace(/\\/g, "/");
+  const files = `${claude}/tasks/${session}`;
+  if (app === "claude") {
+    mkdirSync(`${claude}/projects/test`, { recursive: true });
+    mkdirSync(files, { recursive: true });
+    writeFileSync(`${files}/1.json`, '{"id":"1","subject":"Live task","status":"in_progress"}');
+  }
+  writeFileSync(path, transcript);
+  const { TaskReader } = functionsFrom(new URL("./tasks.js", import.meta.url), {
+    ...data, sh, home, window, agents: () => [{ address: "t1", app }],
+    terminals: () => [{ address: "t1", labels: { "revive.agent": app, "revive.session": session, "revive.transcript": path } }],
+  }, ["TaskReader"]);
+  const reader = new TaskReader(), { cx, settle } = events();
+  return {
+    async poll() { reader.poll(cx); await settle(); return reader.get("t1"); },
+    append: (value) => appendFileSync(path, value),
+    finish: () => rmSync(`${files}/1.json`),
+  };
+}
+
+test("OMP finds the newest snapshot past failed calls on cold and appended reads", async (t) => {
+  const start = '{"data":{"toolName":"todo"}}';
+  const error = '{"message":{"toolName":"todo","isError":true}}';
+  const misses = `${start}\n${error}\n`.repeat(10);
+  const r = taskReader(t, "omp", "omp-session", `${omp}\n${misses}`);
+  assert.deepEqual(await r.poll(), parse("omp", omp));
+  const edited = JSON.stringify({ customType: "user_todo_edit", data: { phases: [{ tasks: [{ content: "New task", status: "pending" }] }] } });
+  r.append(`${edited}\n${misses}`);
+  const expected = [{ text: "New task", status: "pending" }];
+  assert.deepEqual(await r.poll(), expected);
+  r.append(misses);
+  assert.deepEqual(await r.poll(), expected);
+  r.append('{"customType":"user_todo_edit","data":{"phases":[]}}\n');
+  assert.deepEqual(await r.poll(), []);
+});
+
+test("Claude replay keeps all 700 completed tasks past 2,000 records and across UTF-8 pages", async (t) => {
+  const make = (id, subject) => JSON.stringify({ toolUseResult: { task: { id, subject } } });
+  const update = (taskId, status) => JSON.stringify({ message: { content: [{ type: "tool_use", name: "TaskUpdate", input: { taskId, status } }] } });
+  // Align a multi-byte character over the first page boundary inside a creation record.
+  const prefixBytes = Buffer.byteLength(make("1", "").split('"subject":"')[0] + '"subject":"');
+  const long = "a".repeat(128 * 1024 - prefixBytes - 1) + "日";
+  const ids = Array.from({ length: 700 }, (_, i) => String(i + 1));
+  const log = [
+    ...ids.map((id) => make(id, id === "1" ? long : `Task ${id}`)),
+    ...ids.map((id) => update(id, "in_progress")),
+    ...ids.map((id) => update(id, "completed")),
+  ];
+  const r = taskReader(t, "claude", "claude-session", `${log.join("\n")}\n`);
+  assert.deepEqual(await r.poll(), [{ text: "Live task", status: "active" }]);
+  r.finish();
+  const tasks = await r.poll();
+  assert.equal(tasks?.length, 700);
+  assert.deepEqual(tasks[0], { text: long, status: "done" });
+  assert.ok(tasks.every(({ status }) => status === "done"));
+  r.append('{"message":{"content":"no checklist change"}}\n');
+  assert.deepEqual(await r.poll(), tasks);
 });
