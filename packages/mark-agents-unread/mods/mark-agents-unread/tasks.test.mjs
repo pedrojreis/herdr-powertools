@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 import * as data from "./task-data.js";
 
-const { parse, kindOf, locate, windowed, current, readOutput, nextState, drawnStatus, earlier } = data;
+const { parse, kindOf, windowed, current, readOutput, nextState, drawnStatus, earlier } = data;
 
 const omp = JSON.stringify({
   type: "message",
@@ -74,20 +74,6 @@ test("kindOf: the harness from what the agent reports", () => {
   assert.equal(kindOf("codex"), "codex");
   assert.equal(kindOf("copilot"), null);
   assert.equal(kindOf(null), null);
-});
-
-test("locate: from the labels Revive writes; nothing without them", () => {
-  // OMP: Revive records its log.
-  assert.equal(locate("omp", { "revive.agent": "omp", "revive.session": "01a2", "revive.transcript": "C:\\s\\x.jsonl" }), "C:\\s\\x.jsonl");
-  // Claude Code: its id, even with a transcript label (its task files are found by it).
-  assert.equal(locate("claude", { "revive.agent": "claude", "revive.session": "abc-1" }), "@claude:abc-1");
-  assert.equal(locate("claude", { "revive.session": "abc-1", "revive.transcript": "/t.jsonl" }), "@claude:abc-1");
-  // Codex: Revive records only its id, no transcript.
-  assert.equal(locate("codex", { "revive.agent": "codex", "revive.session": "019a-77", "revive.transcript": "" }), "@codex:019a-77");
-  // No labels, or an id that isn't one: no guess.
-  assert.equal(locate("omp", {}), null);
-  assert.equal(locate("codex", {}), null);
-  assert.equal(locate("claude", { "revive.session": "../x y" }), null);
 });
 
 const list = (n, active) => Array.from({ length: n }, (_, i) => ({ text: `t${i}`, status: i < active ? "done" : i === active ? "active" : "pending" }));
@@ -198,10 +184,10 @@ test("Claude Code: the list rebuilt from the transcript once its task files are 
   assert.equal(parse("claude", JSON.stringify({ message: { content: [{ type: "tool_use", name: "Write", input: { content: '"name":"TaskUpdate"' } }] } })), null);
 });
 
-function taskReader(t, app, session, transcript) {
-  const dir = mkdtempSync(join(tmpdir(), "agent tasks "));
+function taskHost(t) {
+  const dir = mkdtempSync(join(tmpdir(), "agent tasks ")).replace(/\\/g, "/");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const claude = join(dir, "claude").replace(/\\/g, "/");
+  const claude = `${dir}/claude`, codex = `${dir}/codex`;
   const home = () => dir;
   const window = () => ({ platform: process.platform === "win32" ? "windows" : process.platform, visible: true });
   const { sh } = functionsFrom(new URL("./sh.js", import.meta.url), {
@@ -209,27 +195,54 @@ function taskReader(t, app, session, transcript) {
     exec: async (cmd, args) => {
       const { status, stdout, stderr, error } = spawnSync(cmd, args, {
         encoding: "utf8", timeout: 10000, maxBuffer: 8 * 1024 * 1024,
-        env: { ...process.env, CLAUDE_CONFIG_DIR: claude },
+        env: { ...process.env, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex },
       });
       if (error) throw error;
       return { code: status, stdout, stderr };
     },
   }, ["sh"]);
-  const path = app === "claude" ? `${claude}/projects/test/${session}.jsonl` : join(dir, "omp.jsonl").replace(/\\/g, "/");
-  const files = `${claude}/tasks/${session}`;
-  if (app === "claude") {
-    mkdirSync(`${claude}/projects/test`, { recursive: true });
-    mkdirSync(files, { recursive: true });
-    writeFileSync(`${files}/1.json`, '{"id":"1","subject":"Live task","status":"in_progress"}');
-  }
-  writeFileSync(path, transcript);
+  const agents = [], terminals = [];
+  let runs = 0, intercept;
   const { TaskReader } = functionsFrom(new URL("./tasks.js", import.meta.url), {
-    ...data, sh, home, window, agents: () => [{ address: "t1", app }],
-    terminals: () => [{ address: "t1", labels: { "revive.agent": app, "revive.session": session, "revive.transcript": path } }],
+    ...data, home, window, agents: () => agents, terminals: () => terminals,
+    async sh(...args) {
+      runs++;
+      const finish = intercept;
+      intercept = undefined;
+      const result = await sh(...args);
+      return finish ? finish(result) : result;
+    },
   }, ["TaskReader"]);
   const reader = new TaskReader(), { cx, settle } = events();
   return {
-    async poll() { reader.poll(cx); await settle(); return reader.get("t1"); },
+    dir, claude, codex, reader, cx, settle,
+    get runs() { return runs; },
+    add(address, app, pid, labels = {}) {
+      agents.push({ address, app });
+      const terminal = { address, foreground: pid ? { pid } : null, labels };
+      terminals.push(terminal);
+      return terminal;
+    },
+    intercept(fn) { intercept = fn; },
+    async poll(address = "t1") { reader.poll(cx); await settle(); return reader.get(address); },
+  };
+}
+
+function taskReader(t, app, session, transcript) {
+  const host = taskHost(t), { dir, claude } = host;
+  const path = app === "claude" ? `${claude}/projects/test/${session}.jsonl` : `${dir}/omp.jsonl`;
+  const files = `${claude}/tasks/${session}`, pid = 101;
+  if (app === "claude") {
+    mkdirSync(`${claude}/projects/test`, { recursive: true });
+    mkdirSync(`${claude}/sessions`, { recursive: true });
+    mkdirSync(files, { recursive: true });
+    writeFileSync(`${claude}/sessions/${pid}.json`, JSON.stringify({ sessionId: session }));
+    writeFileSync(`${files}/1.json`, '{"id":"1","subject":"Live task","status":"in_progress"}');
+  }
+  writeFileSync(path, transcript);
+  host.add("t1", app, pid, app === "omp" ? { "powertools.tasks": native(app, pid, { transcript: path }) } : {});
+  return {
+    poll: host.poll,
     append: (value) => appendFileSync(path, value),
     finish: () => rmSync(`${files}/1.json`),
   };
@@ -271,5 +284,121 @@ test("Claude replay keeps all 700 completed tasks past 2,000 records and across 
   assert.deepEqual(tasks[0], { text: long, status: "done" });
   assert.ok(tasks.every(({ status }) => status === "done"));
   r.append('{"message":{"content":"no checklist change"}}\n');
-  assert.deepEqual(await r.poll(), tasks);
+  assert.equal(await r.poll(), tasks);
+});
+
+const listWith = (text) => [{ text, status: "pending" }];
+const native = (kind, pid, options) => JSON.stringify({ kind, pid, ...options });
+const edited = (text) => `${JSON.stringify({ customType: "user_todo_edit", data: { phases: [{ tasks: [{ content: text }] }] } })}\n`;
+const planned = (step) => `${JSON.stringify({ payload: { name: "update_plan", arguments: JSON.stringify({ plan: [{ step }] }) } })}\n`;
+const claudeLog = (subject) => `${JSON.stringify({ toolUseResult: { task: { id: "1", subject } } })}\n`;
+
+function claudeProject(host) {
+  const { claude } = host;
+  mkdirSync(`${claude}/sessions`, { recursive: true });
+  mkdirSync(`${claude}/projects/shared`, { recursive: true });
+  return {
+    session(pid, sessionId) {
+      writeFileSync(`${claude}/sessions/${pid}.json`, JSON.stringify({ cwd: "same folder 日", sessionId }, null, 2));
+    },
+    log(id, text) { writeFileSync(`${claude}/projects/shared/${id}.jsonl`, claudeLog(text)); },
+  };
+}
+
+test("Claude Code finds each foreground PID's tasks in a shared project", async (t) => {
+  const h = taskHost(t), project = claudeProject(h);
+  const first = h.add("t1", "claude-code", 101);
+  h.add("t2", "claude-code", 102);
+  h.add("remote/t3", "claude-code", 101);
+  project.session(101, "first");
+  project.session(102, "second");
+  project.log("first", "Plan first");
+  project.log("second", "Plan second");
+  assert.deepEqual(await h.poll(), listWith("Plan first"));
+  assert.deepEqual(h.reader.get("t2"), listWith("Plan second"));
+  assert.equal(h.reader.get("remote/t3"), null);
+  const runs = h.runs;
+  appendFileSync(`${h.claude}/projects/shared/first.jsonl`, '{"message":{"content":"ordinary append"}}\n');
+  assert.deepEqual(await h.poll(), listWith("Plan first"));
+  assert.equal(h.runs - runs, 1);
+  project.session(101, "second");
+  assert.deepEqual(await h.poll(), listWith("Plan second"));
+  first.foreground = { pid: 103 };
+  h.reader.poll(h.cx);
+  assert.equal(h.reader.get("t1"), null);
+  await h.settle();
+  assert.equal(h.reader.get("t1"), null); // a new PID does not inherit a nearby session
+});
+
+test("Claude Code drops cached tasks when its PID record is invalid or missing", async (t) => {
+  const h = taskHost(t), project = claudeProject(h);
+  h.add("t1", "claude-code", 101);
+  project.log("current", "Current tasks");
+  const meta = `${h.claude}/sessions/101.json`;
+  for (const invalid of ['{"sessionId":"current"} trailing garbage', '{"sessionId":".."}', null]) {
+    project.session(101, "current");
+    assert.deepEqual(await h.poll(), listWith("Current tasks"));
+    if (invalid === null) rmSync(meta);
+    else writeFileSync(meta, invalid);
+    assert.equal(await h.poll(), null);
+  }
+});
+
+test("OMP needs a valid transcript for the current foreground process", async (t) => {
+  const h = taskHost(t), transcript = `${h.dir}/current.jsonl`;
+  writeFileSync(transcript, edited("Current tasks"));
+  const { labels } = h.add("t1", "omp", 11);
+  for (const invalid of [native("omp", 10, { transcript }), native("codex", 11, { transcript }),
+    ...[null, "relative.jsonl", `${transcript}\n`].map(path => native("omp", 11, { transcript: path }))]) {
+    labels["powertools.tasks"] = native("omp", 11, { transcript });
+    assert.deepEqual(await h.poll(), listWith("Current tasks"));
+    labels["powertools.tasks"] = invalid;
+    assert.equal(await h.poll(), null);
+  }
+});
+
+test("Codex reads the current native transcript, then its rollout by exact session ID", async (t) => {
+  const h = taskHost(t), exact = `${h.dir}/exact rollout.jsonl`;
+  const folder = `${h.codex}/sessions/2026/12/15`;
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(`${folder}/rollout-2026-12-15-01a.jsonl`, planned("Session plan"));
+  writeFileSync(exact, planned("Exact transcript plan"));
+  const { labels } = h.add("t1", "codex", 11, {
+    "powertools.tasks": native("codex", 11, { transcript: exact, session: "01a" }),
+  });
+  assert.deepEqual(await h.poll(), listWith("Exact transcript plan"));
+  labels["powertools.tasks"] = native("codex", 11, { session: "01a" });
+  assert.deepEqual(await h.poll(), listWith("Session plan"));
+  labels["powertools.tasks"] = native("codex", 11, { session: "01a\n" });
+  assert.equal(await h.poll(), null);
+  labels["powertools.tasks"] = native("codex", 10, { transcript: exact, session: "01a" });
+  assert.equal(await h.poll(), null);
+});
+
+test("an in-flight result cannot restore tasks after a foreground change or a missed read", async (t) => {
+  const h = taskHost(t), path = `${h.dir}/omp.jsonl`;
+  const terminal = h.add("t1", "omp", 11, { "powertools.tasks": native("omp", 11, { transcript: path }) });
+  writeFileSync(path, edited("Old tasks"));
+  assert.deepEqual(await h.poll(), listWith("Old tasks"));
+  appendFileSync(path, edited("Old asynchronous result"));
+  h.intercept((result) => {
+    terminal.foreground = { pid: 12 };
+    terminal.labels["powertools.tasks"] = native("omp", 12, { transcript: path });
+    return result;
+  });
+  assert.equal(await h.poll(), null); // no intervening timer tick before the stale result arrives
+  h.intercept((result) => ({ ...result, stdout: "" }));
+  assert.equal(await h.poll(), null);
+  writeFileSync(path, edited("New tasks"));
+  assert.deepEqual(await h.poll(), listWith("New tasks"));
+  h.intercept((result) => {
+    terminal.foreground = { pid: 13 };
+    h.reader.poll(h.cx);
+    assert.equal(h.reader.get("t1"), null);
+    terminal.foreground = { pid: 12 };
+    h.reader.poll(h.cx);
+    return result;
+  });
+  assert.equal(await h.poll(), null); // even a switch away and back invalidates the old read
+  assert.deepEqual(await h.poll(), listWith("New tasks"));
 });

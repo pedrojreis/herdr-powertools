@@ -16,7 +16,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, home, window, checking } from "herdr";
 import { sh } from "./sh.js";
-import { KINDS, kindOf, locate, parse, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
+import { KINDS, CLAUDE_SESSION_BYTES, kindOf, foregroundPid, locate, parse, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
 
 const EVERY_MS = 4000;
 // The home folder with forward slashes, as the script's globs want it on Windows too.
@@ -28,6 +28,8 @@ const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 // leaves room for headers under exec's 8 MiB stdout limit, even with a full batch.
 const PAGE_BYTES = 128 * 1024;
 const BATCH_AGENTS = 32;
+// The capped Claude session record (32 KiB, hex encoded) and its 128 KiB log page fit together
+// for every agent under the batch's stdout limit.
 // A log's stamp is `<end>|<sig>|<path>`: `end` is where its last complete line ends, found within
 // the bytes counted (a line still being written, or one finished after the count, is read next
 // time), and `sig` the checksum of the 64 bytes before `end`. Reuse an offset only for the same
@@ -65,24 +67,23 @@ const SCRIPT = [
     END { printf "\\n%s", more ? sent : "-" }
   '; }`,
   "out() { n=${2##*\"$NL\"}; [ \"$n\" = - ] || n=$((skip + n)); printf '%s\\t%s\\t%s\\t%s\\n' \"$key\" \"$1\" \"$n\" \"${2%\"$NL\"*}\"; }",
-  "while [ $# -ge 5 ]; do",
-  "  key=$1; kind=$2; f=$3; prev=$4; skip=$5; all=; shift 5",
+  "scan() {",
   "  case $kind in omp) pat=$po ;; claude) pat=$pc ;; *) pat=$px ;; esac",
   "  case $f in",
   "    @claude:*)",
   "      id=${f#@claude:}; d=\"$c/tasks/$id\"",
   "      if ls \"$d\"/*.json >/dev/null 2>&1; then",
   "        s=\"t$(cat \"$d\"/*.json | cksum | tr ' ' .)||$d\"",
-  "        if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
+  "        if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; return; fi",
   "        line=\"[$(for j in \"$d\"/*.json; do tr -d '\\r\\n\\t' < \"$j\"; printf ','; done)\"",
-  "        out \"$s\" \"$(printf '%s]\\n' \"${line%,}\" | page 0)\"; continue",
+  "        out \"$s\" \"$(printf '%s]\\n' \"${line%,}\" | page 0)\"; return",
   "      fi",
   "      f=$(ls \"$c\"/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1); all=1 ;;",
   "    @codex:*) f=$(ls \"$x\"/sessions/*/*/*/rollout-*-\"${f#@codex:}\".jsonl 2>/dev/null | head -n 1) ;;",
   "  esac",
-  "  if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then printf '%s\\tnone\\n' \"$key\"; continue; fi",
+  "  if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then printf '%s\\tnone\\n' \"$key\"; return; fi",
   "  size=$(bytes)",
-  "  case $size in ''|*[!0-9]*) printf '%s\\tnone\\n' \"$key\"; continue ;; esac",
+  "  case $size in ''|*[!0-9]*) printf '%s\\tnone\\n' \"$key\"; return ;; esac",
   // Read on from the last end only while the bytes before it are as they were.
   "  was=${prev%%|*}; rest=${prev#*|}; inc=; from=0",
   "  case $was in ''|*[!0-9]*) ;; *) if [ \"${rest#*|}\" = \"$f\" ] && [ \"$was\" -le \"$size\" ] && [ \"$(sig \"$was\")\" = \"${rest%%|*}\" ]; then inc=1; from=$was; fi ;; esac",
@@ -92,18 +93,31 @@ const SCRIPT = [
   "    end=$((size - $(range \"$from\" \"$size\" | tail -n 1 | wc -c | tr -d ' ')))",
   "  fi",
   "  s=\"$end|$(sig \"$end\")|$f\"",
-  "  if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; continue; fi",
+  "  if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; return; fi",
   "  if [ -n \"$all\" ]; then",
-  "    if [ \"$skip\" = 0 ] && [ -n \"$inc\" ] && ! range \"$from\" \"$end\" | grep -qF -- \"$pat\"; then out \"+$s\" \"${NL}-\"; continue; fi",
+  "    if [ \"$skip\" = 0 ] && [ -n \"$inc\" ] && ! range \"$from\" \"$end\" | grep -qF -- \"$pat\"; then out \"+$s\" \"${NL}-\"; return; fi",
   "    p=$(head -c \"$end\" \"$f\" | grep -F -- \"$pat\" | page 0)",
   "  elif [ -n \"$inc\" ]; then",
   "    s=+$s; p=$(range \"$from\" \"$end\" | rev | grep -F -- \"$pat\" | page 16)",
   "  elif [ \"$end\" = \"$size\" ]; then",
   "    p=$(rev \"$f\" | grep -F -- \"$pat\" | page 16)",
-  "    [ \"$(bytes)\" = \"$size\" ] || continue",
+  "    [ \"$(bytes)\" = \"$size\" ] || return",
   "  else p=$(head -c \"$end\" \"$f\" | rev | grep -F -- \"$pat\" | page 16)",
   "  fi",
   "  out \"$s\" \"$p\"",
+  "}",
+  "while [ $# -ge 6 ]; do",
+  "  key=$1; kind=$2; f=$3; prev=$4; skip=$5; pid=$6; all=; shift 6",
+  "  scan",
+  // Observe the PID record after the scan so a session switch during the read invalidates it.
+  `  if [ -n "$pid" ]; then
+    printf '%s\\tsession\\t' "$key"
+    meta="$c/sessions/$pid.json"
+    if [ -f "$meta" ]; then
+      head -c ${CLAUDE_SESSION_BYTES + 1} -- "$meta" 2>/dev/null | od -An -v -tx1 | tr -d ' \\n'
+    fi
+    printf '\\n'
+  fi`,
   "done",
 ].join("\n");
 
@@ -134,10 +148,14 @@ function collect(w, page) {
   if (page.next === "-") return { stamp: page.stamp, tasks: null, matched: Boolean(w.matched) };
 }
 
+function work(binding, rebound = false) {
+  const { address, kind, before, where, claudeId } = binding;
+  return { binding, kind, before, rebound, args: [address, kind, claudeId ? `@claude:${claudeId}` : where, before ?? "-"] };
+}
+
 export class TaskReader {
   constructor() {
-    this.lists = new Map(); // agent address -> [{ text, status }]
-    this.stamps = new Map(); // agent address -> its log's stamp when last read
+    this.bindings = new Map(); // agent address -> current source, cursor and checklist
     this.busy = false;
   }
 
@@ -150,77 +168,110 @@ export class TaskReader {
   }
 
   get(address) {
-    return this.lists.get(address) ?? null;
+    return this.bindings.get(address)?.tasks ?? null;
   }
 
-  // The agents whose log can be found: on this computer, of a harness that keeps tasks, and running
-  // the harness Revive's labels are about (a label left by an agent that quit names another one's
-  // session).
-  wanted() {
+  // Invalidate before invoking the shell and again on return: a label or foreground can change
+  // while a read is in flight. Work holds the actual binding object, not just the address, so an
+  // observed switch away and back also invalidates a read that began before the switch.
+  sync() {
     const terms = new Map(terminals().map((t) => [t.address, t]));
-    const out = [];
-    for (const a of agents()) {
-      if (a.address.includes("/")) continue;
-      const labels = terms.get(a.address)?.labels ?? {};
-      const kind = kindOf(a.app || a.program?.key);
-      if (!kind || kindOf(labels["revive.agent"]) !== kind) continue;
-      const where = locate(kind, labels);
-      if (where) out.push({ address: a.address, kind, where });
+    const keep = new Set();
+    let dropped = false;
+    for (const { address, app, program } of agents()) {
+      if (address.includes("/")) continue;
+      const kind = kindOf(app || program?.key);
+      if (!kind) continue;
+      const t = terms.get(address);
+      const pid = foregroundPid(t?.foreground?.pid);
+      if (!pid) continue;
+      const resolvePid = kind === "claude" ? String(pid) : "";
+      const target = resolvePid ? { where: "", session: null } : locate(kind, t?.labels?.["powertools.tasks"], pid);
+      if (!target) continue;
+      const { where, session } = target;
+      keep.add(address);
+      const old = this.bindings.get(address);
+      if (old && old.kind === kind && old.pid === pid && old.where === where && old.session === session) continue;
+      dropped ||= Boolean(old?.tasks);
+      this.bindings.set(address, { address, kind, pid, resolvePid, where, session, claudeId: null });
     }
-    return out;
+    for (const [address, binding] of this.bindings) {
+      if (keep.has(address)) continue;
+      dropped ||= Boolean(binding.tasks);
+      this.bindings.delete(address);
+    }
+    return dropped;
   }
 
   poll(cx) {
-    if (this.busy) return;
-    const want = this.wanted();
-    const keep = new Set(want.map((w) => w.address));
-    let dropped = false;
-    for (const k of [...this.stamps.keys()]) if (!keep.has(k)) this.stamps.delete(k);
-    for (const k of [...this.lists.keys()]) if (!keep.has(k)) { this.lists.delete(k); dropped = true; }
-    if (!want.length) { if (dropped) cx.notify(); return; }
+    if (this.sync()) cx.notify();
+    if (this.busy || !this.bindings.size) return;
     this.busy = true;
     const head = [homeDir(), KINDS.omp.needle, KINDS.claude.needle, KINDS.codex.needle];
     const runs = [];
     let run = null, size = 0;
-    for (const w of want) {
-      w.before = this.stamps.get(w.address);
-      w.args = [w.address, w.kind, w.where, w.before ?? "-"];
-      const len = w.args.reduce((n, s) => n + s.length + 4, 16);
+    for (const binding of this.bindings.values()) {
+      const w = work(binding);
+      // Leave room for a PID, continuation offset, and a newly discovered Claude session ID.
+      const len = w.args.reduce((n, s) => n + s.length + 4, binding.resolvePid ? 192 : 16);
       if (!run || run.length >= BATCH_AGENTS || size + len > MAX_ARGS) { run = []; runs.push(run); size = 0; }
       run.push(w);
       size += len;
     }
     cx.spawn(async (cx) => {
-      let changed = dropped;
-      for (const run of runs) {
-        let pending = run;
-        while (pending.length && window()?.visible !== false) {
-          try {
-            const args = pending.flatMap((w) => [...w.args, w.page?.next ?? "0"]);
-            const r = await sh(["-c", SCRIPT, "sh", ...head, ...args], { timeout: 20000 });
-            if (r.code !== 0) break;
-            const out = readOutput(r.stdout);
+      let changed = false;
+      try {
+        for (const run of runs) {
+          let pending = run;
+          while (pending.length && window()?.visible !== false) {
+            const args = [];
+            for (const w of pending) {
+              if (this.bindings.get(w.binding.address) === w.binding) args.push(...w.args, w.page?.next ?? "0", w.binding.resolvePid);
+            }
+            if (!args.length) break;
+            let result;
+            try { result = await sh(["-c", SCRIPT, "sh", ...head, ...args], { timeout: 20000 }); }
+            catch { /* no shell, or it timed out: retry next poll */ }
+            if (this.sync()) cx.notify();
+            if (result?.code !== 0) break;
+            const sessions = new Map();
+            const out = readOutput(result.stdout, sessions);
             const more = [];
             for (const w of pending) {
-              const page = out.get(w.address);
+              const b = w.binding;
+              if (this.bindings.get(b.address) !== b) continue;
+              if (b.resolvePid) {
+                const id = sessions.get(b.address);
+                if (id === undefined) continue;
+                if (id !== b.claudeId) {
+                  // Normally the batch reads the already validated session.
+                  // On discovery/switch, discard that result and read the newly resolved session
+                  // cold. A second switch in one batch is picked up on the next poll.
+                  b.claudeId = id;
+                  b.before = null;
+                  if (b.tasks) { b.tasks = null; cx.notify(); }
+                  if (!w.rebound && id) more.push(work(b, true));
+                  continue;
+                }
+              }
               const prior = w.page;
-              const read = collect(w, page);
+              const read = collect(w, out.get(b.address));
               if (read === undefined) {
                 if (w.page !== prior && w.page.next !== "-") more.push(w);
                 continue;
               }
               const next = nextState(w.before, read);
-              if (next.stamp) this.stamps.set(w.address, next.stamp);
-              else this.stamps.delete(w.address);
-              if (next.tasks) { this.lists.set(w.address, next.tasks); changed = true; }
-              else if (next.drop && this.lists.delete(w.address)) changed = true;
+              b.before = next.stamp;
+              if (next.tasks) { b.tasks = next.tasks; changed = true; }
+              else if (next.drop && b.tasks) { b.tasks = null; changed = true; }
             }
             pending = more;
-          } catch { break; } // no shell, or it timed out: retry next poll
+          }
         }
+      } finally {
+        this.busy = false;
+        if (changed) cx.notify();
       }
-      this.busy = false;
-      if (changed) cx.notify();
     });
   }
 }

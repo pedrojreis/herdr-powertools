@@ -26,9 +26,42 @@ The task list an agent keeps while it works shows under its row: OMP's todos (al
 - **The count on the row** shows or folds the list by hand.
 - **A task the agent stopped in the middle of** shows a ✕: a log keeps it "in progress" after the agent was interrupted, so the spinner shows only while the agent works.
 
-The lists are read from the agents' own session logs on this computer, every 4 seconds while Herdr's window shows. The Revive mod (from the Herdr gallery) leaves labels on the terminal that locate its log. Tasks don't show without those labels or when the labels still name a different harness than the one the agent currently reports.
+The sidebar reads local agents' own task lists every four seconds while Herdr's window is visible. If Power Tools cannot match an agent to a session, it shows no list rather than guessing by project folder.
 
-Claude Code's and Codex's folders are found where Herdr's environment says (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), else in your home folder. Agents on other machines, and Copilot CLI (which keeps its list in a database), show no tasks. Claude Code offers its task tools to some models only with `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` in its environment (in its `settings.json`, `"env"`), and loads them only when it decides a job needs them, so many Claude sessions keep no list. A helper agent with a pane of its own shows its tasks under its row too. On Windows reading the logs takes Git for Windows. While names are hidden a task reads "Task 1", "Task 2".
+### Set up task lists
+
+- **Claude Code:** No setup. Start Claude Code in Herdr. The sidebar matches the foreground process to Claude's own session record. If you use `CLAUDE_CONFIG_DIR`, set it in the environment that starts both Herdr and Claude Code.
+- **OMP:** Start OMP in Herdr with the bundled extension. It follows `/new`, `/resume`, and `/fork` without restarting OMP:
+
+  ```sh
+  omp --extension "$HOME/.config/herdr-app/mods/mark-agents-unread/omp-tasks.ts"
+  ```
+
+  With a custom Herdr home, use the installed extension's path instead. You can add the same arguments to your usual OMP launch command.
+- **Codex:** Add the bundled hook below, then start `codex --no-daemon` in Herdr. The embedded server lets the hook verify which terminal owns the session. A shared daemon does not reliably have that terminal identity.
+
+Add a `SessionStart` entry to `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json` by default). Keep any existing hooks and add this handler to the array. Use the actual absolute path to the installed `codex-tasks.mjs`; forward slashes work on Windows too. `node` and `hc` must be on the hook's PATH.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/path/to/herdr-app/mods/mark-agents-unread/codex-tasks.mjs\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+In Codex, open `/hooks` to review and trust the new hook, then restart with `codex --no-daemon`. Leave the hook synchronous so session changes are recorded in order. Codex may not report the session until you send the first prompt. If a launcher hides the foreground process, launch the native `codex` or `codex.exe` directly.
+
+Agents on other machines and Copilot CLI show no tasks. Claude Code loads task tools only when needed, and some models need `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` in its environment (under `env` in Claude's `settings.json`). A helper agent with a pane of its own can show its tasks too. On native Windows, reading the lists requires Git for Windows. While names are hidden, tasks read "Task 1", "Task 2", and so on.
 
 ---
 

@@ -125,7 +125,7 @@ export function parse(kind, lines) {
   return null;
 }
 
-// Which harness an agent runs: the label the Revive mod leaves, else what the agent reports.
+// Which task provider the running agent reports.
 export function kindOf(app) {
   const a = String(app ?? "").toLowerCase();
   if (a === "omp" || a.includes("oh-my-pi")) return "omp";
@@ -134,19 +134,19 @@ export function kindOf(app) {
   return null;
 }
 
-// Where an agent's log is, for the reading script, from the labels the Revive mod leaves on its
-// terminal: `revive.session` (its session's id) and, for OMP and other extension agents,
-// `revive.transcript` (its log). A Claude Code session is `@claude:<id>` (its task files, else its
-// transcript under the Claude folder), a Codex one `@codex:<id>` (its rollout under
-// `sessions/YYYY/MM/DD/`), OMP its log's path. Without the labels, null: a guess by folder could
-// read another session's list (a new session has no log yet), and shows nothing instead.
-export function locate(kind, labels) {
-  const session = labels?.["revive.session"];
-  const safe = typeof session === "string" && /^[\w.-]+$/.test(session) ? session : null;
-  if (kind === "claude" && safe) return `@claude:${safe}`;
-  if (kind === "codex" && safe) return `@codex:${safe}`;
-  const file = labels?.["revive.transcript"];
-  return kind === "omp" && typeof file === "string" && file ? file : null;
+const safeId = (id) => typeof id === "string" && id.length > 0 && id.length <= 128 && id !== "." && id !== ".." && !/[^\w.-]/.test(id) ? id : null;
+const absolute = (file) => typeof file === "string" && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(file) && !/[\x00-\x1f\x7f-\x9f]/.test(file) ? file : null;
+export const foregroundPid = (pid) => Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+
+// OMP and Codex report their session on the terminal. Claude is resolved in the reading batch.
+export function locate(kind, label, pid) {
+  if (!label) return null;
+  let binding;
+  try { binding = JSON.parse(label); } catch { return null; }
+  if (binding?.kind !== kind || binding.pid !== pid) return null;
+  const session = kind === "codex" ? safeId(binding.session) : null;
+  const where = absolute(binding.transcript) ?? (session && `@codex:${session}`);
+  return where ? { where, session } : null;
 }
 
 // What an open list shows, in at most `max` lines, its "N earlier" and "N more" lines included.
@@ -205,9 +205,19 @@ export function current(tasks) {
   return tasks.find((t) => t.status === "active" || t.status === "blocked") ?? tasks.find((t) => t.status === "pending") ?? null;
 }
 
-// The reading script's output, one line per agent: `key \t same`, `key \t none`, or
-// `key \t <stamp> \t <next offset or -> \t <record bytes>`.
-export function readOutput(stdout) {
+// Decode a non-truncated UTF-8 session file before trusting its ID. Hex keeps arbitrary JSON
+// (including a partly written file, or pretty-printed JSON) from changing the output framing.
+export const CLAUDE_SESSION_BYTES = 32 * 1024;
+function claudeSession(hex) {
+  if (!hex || hex.length > 2 * CLAUDE_SESSION_BYTES) return null;
+  try { return safeId(JSON.parse(decodeURIComponent(hex.replace(/../g, "%$&")))?.sessionId); }
+  catch { return null; }
+}
+
+// The script emits `key \t same`, `key \t none`, or
+// `key \t <stamp> \t <next offset or -> \t <record bytes>`. Claude Code PID lookups also emit
+// `key \t session \t <hex>` (empty if missing); distinguish those from a missing response.
+export function readOutput(stdout, sessions) {
   const out = new Map();
   for (const raw of stdout.split("\n")) {
     if (!raw) continue;
@@ -216,6 +226,7 @@ export function readOutput(stdout) {
     const key = raw.slice(0, a);
     const rest = raw.slice(a + 1);
     if (rest === "same" || rest === "none") { out.set(key, rest); continue; }
+    if (rest.startsWith("session\t")) { sessions?.set(key, claudeSession(rest.slice(8))); continue; }
     const b = rest.indexOf("\t");
     const c = rest.indexOf("\t", b + 1);
     if (b < 0 || c < 0) continue;
