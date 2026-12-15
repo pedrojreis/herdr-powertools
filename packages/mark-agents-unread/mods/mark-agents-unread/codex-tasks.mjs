@@ -8,6 +8,8 @@ import { taskPublisher, transcriptPath } from "./task-reporting.mjs";
 /** @typedef {{pid: number, parent: number, name: string, started?: string}} Process */
 const exec = promisify(execFile);
 const shell = /^(?:sh|ash|bash|dash|fish|ksh|zsh|nu|tcsh|csh|cmd|powershell|pwsh)$/;
+// Codex's options whose value is the next argument (`--profile=x` is one argument).
+const takesValue = /^(?:-[cimpsaC]|--(?:config|enable|disable|image|model|local-provider|profile|sandbox|ask-for-approval|cd|add-dir))$/;
 const executable = (name = "") => win32.basename(name).toLowerCase().replace(/\.exe$/, "");
 
 /** @returns {Promise<Map<number, Process>>} */
@@ -71,6 +73,8 @@ export async function reportCodexSession(input, { env = process.env, pid = proce
           && win32.basename(args[1]) === "codex.js" ? 2 : 0;
       if (!firstOption) return false;
       for (let i = firstOption; i < args.length && args[i] !== "--"; i++) {
+        // `--profile review` names a profile, not the review subcommand.
+        if (takesValue.test(args[i])) { i++; continue; }
         if (/^(?:exec|e|review|app-server|remote-control|exec-server)$/.test(args[i])) return false;
       }
       return true;

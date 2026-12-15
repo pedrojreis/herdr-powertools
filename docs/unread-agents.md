@@ -38,7 +38,7 @@ The sidebar reads local agents' own task lists every four seconds while Herdr's 
   ```
 
   With a custom Herdr home, use the installed extension's path instead. You can add the same arguments to your usual OMP launch command.
-- **Codex:** Add the bundled hook below, then start `codex --no-daemon` in Herdr. The embedded server lets the hook verify which terminal owns the session. A shared daemon does not reliably have that terminal identity.
+- **Codex:** Add the bundled hook below, then start `codex --no-daemon` in Herdr. The embedded server lets the hook verify which terminal owns the session. A shared daemon does not reliably have that terminal identity. If you use `CODEX_HOME`, set it in the environment that starts both Herdr and Codex: when Codex reports no transcript path, the sidebar looks for the session under that folder.
 
 Add a `SessionStart` entry to `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json` by default). Keep any existing hooks and add this handler to the array. Use the actual absolute path to the installed `codex-tasks.mjs`; forward slashes work on Windows too. `node` and `hc` must be on the hook's PATH.
 
@@ -61,7 +61,9 @@ Add a `SessionStart` entry to `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json` by
 
 In Codex, open `/hooks` to review and trust the new hook, then restart with `codex --no-daemon`. Leave the hook synchronous so session changes are recorded in order. Codex may not report the session until you send the first prompt. If a launcher hides the foreground process, launch the native `codex` or `codex.exe` directly.
 
-Agents on other machines and Copilot CLI show no tasks. Claude Code loads task tools only when needed, and some models need `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` in its environment (under `env` in Claude's `settings.json`). A helper agent with a pane of its own can show its tasks too. On native Windows, reading the lists requires Git for Windows. While names are hidden, tasks read "Task 1", "Task 2", and so on.
+On native Windows, Claude Code and OMP also work when Herdr reports PowerShell instead of the agent, as long as that shell has one identifiable agent child. If there are multiple direct agent children or an extra launcher hides the agent, launch the native agent directly. Restart an OMP session that was already running before the extension was installed or updated. Reading the lists requires Git for Windows.
+
+Agents on other machines and Copilot CLI show no tasks. Claude Code loads task tools only when needed, and some models need `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` in its environment (under `env` in Claude's `settings.json`). A helper agent with a pane of its own can show its tasks too. While names are hidden, tasks read "Task 1", "Task 2", and so on.
 
 ---
 

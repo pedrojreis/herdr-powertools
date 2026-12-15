@@ -14,8 +14,9 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, home, window, checking } from "herdr";
-import { sh } from "./sh.js";
+import { agents, terminals, exec, home, window, checking } from "herdr";
+import { needsGit, sh } from "./sh.js";
+import { isPowerShell, windowsTaskChildren } from "./task-processes.js";
 import { KINDS, CLAUDE_SESSION_BYTES, kindOf, foregroundPid, locate, parse, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
 
 const EVERY_MS = 4000;
@@ -48,12 +49,11 @@ const SCRIPT = [
   "range() { tail -c +$(($1 + 1)) \"$f\" | head -c $(($2 - $1)); }",
   "sig() { if [ \"$1\" -le 0 ]; then echo 0; else s=$(($1 - 64)); [ $s -lt 0 ] && s=0; range $s $1 | cksum | tr ' ' .; fi; }",
   "bytes() { stat -c %s -- \"$f\" 2>/dev/null || stat -f %z -- \"$f\"; }",
-  `page() { awk -v skip="$skip" -v limit=${PAGE_BYTES} -v records="$1" '
+  `page() { awk -v skip="$skip" -v limit=${PAGE_BYTES} '
     {
       row = $0 "\\t"
       if (skip >= length(row)) { skip -= length(row); next }
       if (skip) { row = substr(row, skip + 1); skip = 0 }
-      if (records && ++n > records) { more = 1; exit }
       room = limit - sent
       if (length(row) > room) {
         while (room > 0 && substr(row, room + 1, 1) ~ /[\\200-\\277]/) room--
@@ -76,7 +76,7 @@ const SCRIPT = [
   "        s=\"t$(cat \"$d\"/*.json | cksum | tr ' ' .)||$d\"",
   "        if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; return; fi",
   "        line=\"[$(for j in \"$d\"/*.json; do tr -d '\\r\\n\\t' < \"$j\"; printf ','; done)\"",
-  "        out \"$s\" \"$(printf '%s]\\n' \"${line%,}\" | page 0)\"; return",
+  "        out \"$s\" \"$(printf '%s]\\n' \"${line%,}\" | page)\"; return",
   "      fi",
   "      f=$(ls \"$c\"/projects/*/\"$id\".jsonl 2>/dev/null | head -n 1); all=1 ;;",
   "    @codex:*) f=$(ls \"$x\"/sessions/*/*/*/rollout-*-\"${f#@codex:}\".jsonl 2>/dev/null | head -n 1) ;;",
@@ -96,13 +96,13 @@ const SCRIPT = [
   "  if [ \"$s\" = \"$prev\" ]; then printf '%s\\tsame\\n' \"$key\"; return; fi",
   "  if [ -n \"$all\" ]; then",
   "    if [ \"$skip\" = 0 ] && [ -n \"$inc\" ] && ! range \"$from\" \"$end\" | grep -qF -- \"$pat\"; then out \"+$s\" \"${NL}-\"; return; fi",
-  "    p=$(head -c \"$end\" \"$f\" | grep -F -- \"$pat\" | page 0)",
+  "    p=$(head -c \"$end\" \"$f\" | grep -F -- \"$pat\" | page)",
   "  elif [ -n \"$inc\" ]; then",
-  "    s=+$s; p=$(range \"$from\" \"$end\" | rev | grep -F -- \"$pat\" | page 16)",
+  "    s=+$s; p=$(range \"$from\" \"$end\" | rev | grep -F -- \"$pat\" | page)",
   "  elif [ \"$end\" = \"$size\" ]; then",
-  "    p=$(rev \"$f\" | grep -F -- \"$pat\" | page 16)",
+  "    p=$(rev \"$f\" | grep -F -- \"$pat\" | page)",
   "    [ \"$(bytes)\" = \"$size\" ] || return",
-  "  else p=$(head -c \"$end\" \"$f\" | rev | grep -F -- \"$pat\" | page 16)",
+  "  else p=$(head -c \"$end\" \"$f\" | rev | grep -F -- \"$pat\" | page)",
   "  fi",
   "  out \"$s\" \"$p\"",
   "}",
@@ -156,6 +156,7 @@ function work(binding, rebound = false) {
 export class TaskReader {
   constructor() {
     this.bindings = new Map(); // agent address -> current source, cursor and checklist
+    this.children = new Map(); // validated agent children of Windows shells
     this.busy = false;
   }
 
@@ -174,7 +175,7 @@ export class TaskReader {
   // Invalidate before invoking the shell and again on return: a label or foreground can change
   // while a read is in flight. Work holds the actual binding object, not just the address, so an
   // observed switch away and back also invalidates a read that began before the switch.
-  sync() {
+  sync(roots) {
     const terms = new Map(terminals().map((t) => [t.address, t]));
     const keep = new Set();
     let dropped = false;
@@ -183,17 +184,24 @@ export class TaskReader {
       const kind = kindOf(app || program?.key);
       if (!kind) continue;
       const t = terms.get(address);
-      const pid = foregroundPid(t?.foreground?.pid);
-      if (!pid) continue;
+      const root = foregroundPid(t?.foreground?.pid);
+      if (!root) continue;
+      const wrapped = kind !== "codex" && isPowerShell(t.foreground.name) && needsGit();
+      const label = t.labels?.["powertools.tasks"];
+      if (wrapped && (kind === "claude" || label)) roots?.add(root);
+      const child = wrapped ? this.children.get(root) : null;
+      if (wrapped && child?.kind !== kind) continue;
+      const pid = child?.pid ?? root;
+      const started = child?.started;
       const resolvePid = kind === "claude" ? String(pid) : "";
-      const target = resolvePid ? { where: "", session: null } : locate(kind, t?.labels?.["powertools.tasks"], pid);
+      const target = resolvePid ? { where: "", session: null } : locate(kind, label, pid, started);
       if (!target) continue;
       const { where, session } = target;
       keep.add(address);
       const old = this.bindings.get(address);
-      if (old && old.kind === kind && old.pid === pid && old.where === where && old.session === session) continue;
+      if (old && old.kind === kind && old.root === root && old.pid === pid && old.started === started && old.where === where && old.session === session) continue;
       dropped ||= Boolean(old?.tasks);
-      this.bindings.set(address, { address, kind, pid, resolvePid, where, session, claudeId: null });
+      this.bindings.set(address, { address, kind, root, pid, started, resolvePid, where, session, claudeId: null });
     }
     for (const [address, binding] of this.bindings) {
       if (keep.has(address)) continue;
@@ -204,23 +212,28 @@ export class TaskReader {
   }
 
   poll(cx) {
-    if (this.sync()) cx.notify();
-    if (this.busy || !this.bindings.size) return;
+    const roots = this.busy ? null : new Set();
+    if (this.sync(roots)) cx.notify();
+    if (this.busy || (!this.bindings.size && !roots.size)) return;
     this.busy = true;
-    const head = [homeDir(), KINDS.omp.needle, KINDS.claude.needle, KINDS.codex.needle];
-    const runs = [];
-    let run = null, size = 0;
-    for (const binding of this.bindings.values()) {
-      const w = work(binding);
-      // Leave room for a PID, continuation offset, and a newly discovered Claude session ID.
-      const len = w.args.reduce((n, s) => n + s.length + 4, binding.resolvePid ? 192 : 16);
-      if (!run || run.length >= BATCH_AGENTS || size + len > MAX_ARGS) { run = []; runs.push(run); size = 0; }
-      run.push(w);
-      size += len;
-    }
     cx.spawn(async (cx) => {
       let changed = false;
       try {
+        if (roots.size || this.children.size) {
+          this.children = roots.size ? await windowsTaskChildren(roots, exec) : new Map();
+          if (this.sync()) cx.notify();
+        }
+        const head = [homeDir(), KINDS.omp.needle, KINDS.claude.needle, KINDS.codex.needle];
+        const runs = [];
+        let batch = null, size = 0;
+        for (const binding of this.bindings.values()) {
+          const w = work(binding);
+          // Leave room for a PID, continuation offset, and a newly discovered Claude session ID.
+          const len = w.args.reduce((n, s) => n + s.length + 4, binding.resolvePid ? 192 : 16);
+          if (!batch || batch.length >= BATCH_AGENTS || size + len > MAX_ARGS) { batch = []; runs.push(batch); size = 0; }
+          batch.push(w);
+          size += len;
+        }
         for (const run of runs) {
           let pending = run;
           while (pending.length && window()?.visible !== false) {

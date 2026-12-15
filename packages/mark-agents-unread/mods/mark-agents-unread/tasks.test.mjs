@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 import * as data from "./task-data.js";
+import * as processes from "./task-processes.js";
 
 const { parse, kindOf, windowed, current, readOutput, nextState, drawnStatus, earlier } = data;
 
@@ -144,6 +145,8 @@ test("nextState: what one read keeps and drops", () => {
   assert.equal(nextState(before, { ...empty, stamp: "20|s2|/a" }).drop, true);
   assert.equal(nextState(before, { ...empty, matched: true, stamp: "20|s2|/a" }).drop, false);
   assert.equal(nextState(before, { ...empty, matched: true, stamp: "20|s2|/b" }).drop, true);
+  // Every task deleted: the list shown goes, even on an append.
+  assert.deepEqual(nextState(before, { tasks: [], matched: true, stamp: "+20|s2|/a" }), { stamp: "20|s2|/a", tasks: null, drop: true });
 });
 
 test("drawnStatus: in progress only while the agent works", () => {
@@ -180,6 +183,8 @@ test("Claude Code: the list rebuilt from the transcript once its task files are 
   assert.deepEqual(parse("claude", twice), [{ text: "One", status: "done" }, { text: "Two", status: "done" }]);
   // A task made once all are done starts a new list.
   assert.deepEqual(parse("claude", [...done, made("4", "Next")].join("\t")), [{ text: "Next", status: "pending" }]);
+  // Deleting the last task leaves an empty list, not "no list".
+  assert.deepEqual(parse("claude", [made("1", "One"), upd("1", "deleted")].join("\t")), []);
   // A line that only quotes the words (a file being written) changes nothing.
   assert.equal(parse("claude", JSON.stringify({ message: { content: [{ type: "tool_use", name: "Write", input: { content: '"name":"TaskUpdate"' } }] } })), null);
 });
@@ -202,9 +207,14 @@ function taskHost(t) {
     },
   }, ["sh"]);
   const agents = [], terminals = [];
-  let runs = 0, intercept;
+  let runs = 0, intercept, processRows, processReads = 0;
   const { TaskReader } = functionsFrom(new URL("./tasks.js", import.meta.url), {
-    ...data, home, window, agents: () => agents, terminals: () => terminals,
+    ...data, ...processes, home, window, agents: () => agents, terminals: () => terminals,
+    needsGit: () => processRows !== undefined,
+    async exec() {
+      processReads++;
+      return { code: 0, stdout: JSON.stringify(processRows) };
+    },
     async sh(...args) {
       runs++;
       const finish = intercept;
@@ -217,6 +227,8 @@ function taskHost(t) {
   return {
     dir, claude, codex, reader, cx, settle,
     get runs() { return runs; },
+    get processReads() { return processReads; },
+    processRows(rows) { processRows = rows; },
     add(address, app, pid, labels = {}) {
       agents.push({ address, app });
       const terminal = { address, foreground: pid ? { pid } : null, labels };
@@ -260,8 +272,9 @@ test("OMP finds the newest snapshot past failed calls on cold and appended reads
   assert.deepEqual(await r.poll(), expected);
   r.append(misses);
   assert.deepEqual(await r.poll(), expected);
+  // An emptied list is no list: nothing is drawn for it.
   r.append('{"customType":"user_todo_edit","data":{"phases":[]}}\n');
-  assert.deepEqual(await r.poll(), []);
+  assert.equal(await r.poll(), null);
 });
 
 test("Claude replay keeps all 700 completed tasks past 2,000 records and across UTF-8 pages", async (t) => {
@@ -355,6 +368,32 @@ test("OMP needs a valid transcript for the current foreground process", async (t
     labels["powertools.tasks"] = invalid;
     assert.equal(await h.poll(), null);
   }
+});
+
+test("PowerShell-wrapped Claude and OMP use their own live child processes", async (t) => {
+  const h = taskHost(t), project = claudeProject(h), transcript = `${h.dir}/omp.jsonl`;
+  project.session(101, "claude-own");
+  project.log("claude-own", "Claude's tasks");
+  writeFileSync(transcript, edited("OMP's tasks"));
+  const claude = h.add("t1", "claude-code", 40);
+  const omp = h.add("t2", "omp", 41, { "powertools.tasks": native("omp", 102, { started: "1", transcript }) });
+  claude.foreground.name = omp.foreground.name = "pwsh.exe";
+  const c = { pid: 101, parent: 40, name: "claude.EXE", started: "1" };
+  const o = { pid: 102, parent: 41, name: "omp.exe", started: "1" };
+  h.processRows([c, o, { ...c, pid: 103, parent: c.pid }]);
+  assert.deepEqual(await h.poll(), listWith("Claude's tasks"));
+  assert.deepEqual(h.reader.get("t2"), listWith("OMP's tasks"));
+  assert.equal(h.processReads, 1);
+  // Two agents under one shell are ambiguous. A replacement with the same PID
+  // must not read the previous OMP process's transcript.
+  h.processRows([c, { ...c, pid: 103 }, { ...o, started: "2" }]);
+  assert.equal(await h.poll(), null);
+  assert.equal(h.reader.get("t2"), null);
+  omp.labels["powertools.tasks"] = native("omp", 102, { started: "2", transcript });
+  h.processRows([{ ...o, started: "2" }]);
+  assert.deepEqual(await h.poll("t2"), listWith("OMP's tasks"));
+  h.processRows([]);
+  assert.equal(await h.poll("t2"), null);
 });
 
 test("Codex reads the current native transcript, then its rollout by exact session ID", async (t) => {

@@ -1,9 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { type TaskPublisher, taskPublisher, transcriptPath } from "./task-reporting.mjs";
+import { type TaskPublisher, taskPublisher, transcriptPath, windowsTaskChild } from "./task-reporting.mjs";
+import { isPowerShell } from "./task-processes.js";
 
 type Binding = { path: string | null; sent: boolean; pending: boolean };
 
-export function watchOmpSessions(report: TaskPublisher, pid: number, launcherPid?: number) {
+export function watchOmpSessions(report: TaskPublisher, pid: number, launcherPid?: number, findChild = windowsTaskChild) {
   let active: Binding | undefined;
   let tail = Promise.resolve();
   const enqueue = (binding: Binding) => {
@@ -13,8 +14,13 @@ export function watchOmpSessions(report: TaskPublisher, pid: number, launcherPid
     tail = tail.then(async () => {
       if (!current()) return;
       // On Windows, the native omp.exe launcher stays in front of its Bun worker.
-      binding.sent = await report("omp", { transcript: binding.path }, foreground => foreground.pid === pid
-        || (foreground.pid === launcherPid && /^omp\.exe$/i.test(foreground.name)), current);
+      binding.sent = await report("omp", { transcript: binding.path }, foreground => {
+        if (foreground.pid === pid || (foreground.pid === launcherPid && /^omp\.exe$/i.test(foreground.name))) return true;
+        if (!launcherPid || !isPowerShell(foreground.name)) return false;
+        return findChild(foreground.pid).then(child => child?.kind === "omp" && child.pid === launcherPid
+          ? { pid: child.pid, started: child.started } : false);
+      }, current, label => label?.kind === "omp" && (label.transcript ?? null) !== binding.path
+        && (label.pid === pid || (launcherPid !== undefined && label.pid === launcherPid)));
     }).catch(() => { /* Keep reporting independent of the session UI. */ }).finally(() => {
       binding.pending = false;
     });

@@ -28,9 +28,9 @@ function core(foregrounds, terminal = { address: "t7", state: "live" }) {
   return { publisher, writes, routed };
 }
 
-function omp(report, launcherPid) {
+function omp(report, launcherPid, findChild = async () => null) {
   const handlers = new Map();
-  const drained = watchOmpSessions(report, 20, launcherPid)({ on: (event, handler) => handlers.set(event, handler) });
+  const drained = watchOmpSessions(report, 20, launcherPid, findChild)({ on: (event, handler) => handlers.set(event, handler) });
   return {
     drained,
     event(type, file, { mode = "tui", kind = "main" } = {}) {
@@ -115,6 +115,53 @@ test("OMP binds to its immediate native Windows launcher, not to an unrelated fo
   assert.deepEqual(writes, [["label", "t7", `powertools.tasks=${JSON.stringify({ kind: "omp", pid: 30, transcript: prior })}`]]);
 });
 
+test("OMP removes its own previous session's label when a switch cannot be reported", async () => {
+  const label = (pid, transcript) => `powertools.tasks=${JSON.stringify({ kind: "omp", pid, transcript })}`;
+  const cases = [
+    [label(20, prior), true],
+    [label(30, prior), true], // its Windows launcher's
+    [label(20, fresh), false], // already the new session's
+    [label(99, prior), false], // another process's
+    [JSON.stringify({ kind: "codex", pid: 20 }), false],
+  ];
+  for (const [current, removed] of cases) {
+    const writes = [];
+    const report = taskPublisher(env, {
+      listening: async () => true,
+      settle: async () => {},
+      run: async (_command, args) => {
+        if (args[0] === "get") return { stdout: JSON.stringify({ address: "t7", state: "live", foreground: { pid: 77, name: "bash" },
+          labels: { "powertools.tasks": current.replace(/^powertools\.tasks=/, "") } }) };
+        writes.push(args);
+        return { stdout: "" };
+      },
+    });
+    const agent = omp(report, 30);
+    agent.event("session_switch", fresh);
+    await agent.drained();
+    assert.deepEqual(writes, removed ? [["label", "t7", "powertools.tasks="]] : [], current);
+  }
+});
+
+test("OMP reports session switches behind PowerShell only for its own launcher", async () => {
+  const { publisher, writes } = core(Array(5).fill({ pid: 40, name: "pwsh.exe" }));
+  let child = { kind: "omp", pid: 30, started: "123456789012345678" };
+  const agent = omp(publisher, 30, async root => {
+    assert.equal(root, 40);
+    return child;
+  });
+  for (const [type, file] of [["session_start", prior], ["session_switch", fresh], ["session_switch", undefined]]) {
+    agent.event(type, file);
+    await agent.drained();
+  }
+  child = { ...child, pid: 31 };
+  agent.event("session_switch", prior);
+  await agent.drained();
+  assert.deepEqual(writes, [prior, fresh, null].map(transcript => ["label", "t7", `powertools.tasks=${JSON.stringify({
+    kind: "omp", pid: 30, started: child.started, transcript,
+  })}`]));
+});
+
 const rows = (...processes) => async () => new Map(processes.map(([pid, parent, name, started]) => [pid, { pid, parent, name, started }]));
 const ownTree = rows([10, 11, "node"], [11, 30, "cmd.exe"], [30, 40, "codex.exe"]);
 const hookInput = (source, transcript_path = null) => JSON.stringify({ hook_event_name: "SessionStart", source,
@@ -162,6 +209,36 @@ test("Codex ignores unrelated or malformed events and does not use a generic Cor
   }
   assert.equal(consulted, false);
   assert.deepEqual(writes, []);
+});
+
+test("Codex treats a profile named like a subcommand as the profile, not as a headless run", async () => {
+  const cases = [[["--no-daemon", "--profile", "review"], true], [["-p", "exec", "--no-daemon"], true], [["-c", "x=1", "exec"], false]];
+  for (const [args, labeled] of cases) {
+    const front = { ...foreground, argv: ["codex", ...args] };
+    const { publisher, writes } = core([front, front]);
+    await reportCodexSession(hookInput("startup"), { publisher, pid: 10, readProcesses: ownTree });
+    assert.equal(writes.length, labeled ? 1 : 0, args.join(" "));
+  }
+});
+
+test("A failed hc get or hc label gets the second attempt", async () => {
+  for (const failing of ["get", "label"]) {
+    const writes = [];
+    let failed = false, settled = 0;
+    const publisher = taskPublisher(env, {
+      listening: async () => true,
+      settle: async () => { settled++; },
+      run: async (_command, args) => {
+        if (args[0] === failing && !failed) { failed = true; throw new Error("hc timed out"); }
+        if (args[0] === "get") return { stdout: JSON.stringify({ address: "t7", state: "live", foreground }) };
+        writes.push(args);
+        return { stdout: "" };
+      },
+    });
+    assert.equal(await publisher("codex", { session: "s", transcript: null }, () => true), true);
+    assert.equal(settled, 1);
+    assert.equal(writes.length, 1);
+  }
 });
 
 test("Codex binds to its foreground npm launcher's PID but not to a different Node program", async () => {

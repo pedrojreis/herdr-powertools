@@ -96,7 +96,9 @@ export function replayClaude(lines) {
     }
   }
   if (last === "todo") return clean(todo.map((t) => task(t?.content, t?.status)));
-  if (last !== "tasks" || !tasks.size) return null;
+  if (last !== "tasks") return null;
+  // Every task deleted: an empty list, so the one shown goes too.
+  if (!tasks.size) return [];
   return clean([...tasks].sort((a, b) => Number(a[0]) - Number(b[0])).map(([, t]) => task(t.subject, t.status)));
 }
 
@@ -139,11 +141,11 @@ const absolute = (file) => typeof file === "string" && /^(?:\/|[a-z]:[\\/]|\\\\)
 export const foregroundPid = (pid) => Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 
 // OMP and Codex report their session on the terminal. Claude is resolved in the reading batch.
-export function locate(kind, label, pid) {
+export function locate(kind, label, pid, started) {
   if (!label) return null;
   let binding;
   try { binding = JSON.parse(label); } catch { return null; }
-  if (binding?.kind !== kind || binding.pid !== pid) return null;
+  if (binding?.kind !== kind || binding.pid !== pid || (started && binding.started !== started)) return null;
   const session = kind === "codex" ? safeId(binding.session) : null;
   const where = absolute(binding.transcript) ?? (session && `@codex:${session}`);
   return where ? { where, session } : null;
@@ -181,7 +183,8 @@ export function earlier(tasks) {
 // `same`, `none`, or the collected scan with its parsed tasks. Returns `{ stamp, tasks, drop }`:
 // the stamp to keep (null: forget it), the new list (null: none read), and whether the list
 // shown so far goes. Nothing new appended keeps it; a log read whole with no list, or a list it
-// can't read in another log than before (a new session in the same terminal), drops it.
+// can't read in another log than before (a new session in the same terminal), or an empty list,
+// drops it.
 export function nextState(before, v) {
   if (v === undefined || v === "same") return { stamp: before ?? null, tasks: null, drop: false };
   if (v === "none") return { stamp: null, tasks: null, drop: true };
@@ -189,6 +192,8 @@ export function nextState(before, v) {
   const stamp = appended ? v.stamp.slice(1) : v.stamp;
   const path = (x) => x.split("|").slice(2).join("|");
   const samePath = typeof before === "string" && path(before) === path(stamp);
+  // An empty list (every task deleted) replaces the one shown, even on an append.
+  if (v.tasks && !v.tasks.length) return { stamp, tasks: null, drop: true };
   return { stamp, tasks: v.tasks, drop: !v.tasks && !appended && (!v.matched || !samePath) };
 }
 

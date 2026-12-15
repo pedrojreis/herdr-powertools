@@ -3,6 +3,7 @@ import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { windowsTaskChildren } from "./task-processes.js";
 
 /** @typedef {{pid: number, name: string, argv: string[]}} Foreground */
 /** @typedef {{transcript: string|null, session?: string}} Session */
@@ -10,12 +11,16 @@ import { promisify } from "node:util";
  * @callback TaskPublisher
  * @param {"omp"|"codex"} kind
  * @param {Session} session
- * @param {(foreground: Foreground) => boolean} owns
+ * @param {(foreground: Foreground) => boolean | Promise<false | {pid: number, started: string}>} owns
  * @param {() => boolean} [current]
+ * @param {(label: any) => boolean} [stale] When the session cannot be reported, remove the
+ *   terminal's current label if this says it is the reporter's own, for an earlier session.
  * @returns {Promise<boolean>}
  */
 
 const exec = promisify(execFile);
+export const windowsTaskChild = async (pid) => (await windowsTaskChildren(new Set([pid]),
+  (command, args, options) => exec(command, args, { ...options, windowsHide: true }))).get(pid);
 const control = /[\x00-\x1f\x7f-\x9f]/;
 
 /** @param {unknown} path */
@@ -49,23 +54,38 @@ export function taskPublisher(env = process.env, { run = exec, listening = isLis
   // The terminal id is local to the core that issued it, not to the user's HC_SOCKET.
   const options = { env: { ...env, HC_SOCKET: socket }, timeout: 1_500, windowsHide: true };
 
-  return async (kind, session, owns, current = () => true) => {
+  return async (kind, session, owns, current = () => true, stale) => {
     try {
       if (!current() || !await listening(socket)) return false;
-      for (let attempt = 0; attempt < 2 && current(); attempt++) {
+    } catch { return false; }
+    let last;
+    for (let attempt = 0; attempt < 2 && current(); attempt++) {
+      try {
         const { stdout } = await run("hc", ["get", id, "--json"], options);
-        const terminal = JSON.parse(String(stdout));
+        const terminal = last = JSON.parse(String(stdout));
         if (terminal?.address !== id || terminal.state !== "live") return false;
         const foreground = terminal.foreground;
-        if (Number.isSafeInteger(foreground?.pid) && foreground.pid > 0 && owns(foreground)) {
+        if (Number.isSafeInteger(foreground?.pid) && foreground.pid > 0) {
+          const owner = await owns(foreground);
           if (!current()) return false;
-          await run("hc", ["label", id, `powertools.tasks=${JSON.stringify({ kind, pid: foreground.pid, ...session })}`], options);
-          return true;
+          if (owner) {
+            const identity = owner === true ? { pid: foreground.pid } : owner;
+            // The label is idempotent: a retry after a failed write cannot duplicate it.
+            await run("hc", ["label", id, `powertools.tasks=${JSON.stringify({ kind, ...identity, ...session })}`], options);
+            return true;
+          }
         }
-        // Core samples foreground jobs every 500 ms; a startup hook can beat the first sample.
-        if (attempt === 0 && current()) await settle();
-      }
-    } catch { /* Reporting is optional, including when Core or hc is unavailable. */ }
+      } catch { /* A failed or timed-out hc call gets the same second attempt. */ }
+      // Core samples foreground jobs every 500 ms; a startup hook can beat the first sample.
+      if (attempt === 0 && current()) await settle();
+    }
+    // Not reported: the reporter's own earlier label would show the previous session's list.
+    // Removing it needs hc too, so a label stays when hc is unavailable.
+    const label = last?.labels?.["powertools.tasks"];
+    if (stale && label && current()) {
+      try { if (stale(JSON.parse(label))) await run("hc", ["label", id, "powertools.tasks="], options); }
+      catch { /* Unparsable or not removable: left as it is. */ }
+    }
     return false;
   };
 }
