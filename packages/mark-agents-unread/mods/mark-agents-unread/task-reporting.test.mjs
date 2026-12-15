@@ -179,6 +179,43 @@ test("Codex labels all SessionStart sources with the exact ID even without a pat
   assert.ok(routed.every(([command, actualSocket]) => command === "hc" && actualSocket === socket));
 });
 
+test("Codex removes only its own earlier session's label after a failed switch", async () => {
+  const previous = { kind: "codex", pid: 30, session: "thread-startup", transcript: prior };
+  const cases = [
+    [previous, true],
+    [{ ...previous, session: "thread-resume" }, false],
+    [{ ...previous, pid: 40 }, false], // a parent PID alone does not identify a launcher
+    [{ ...previous, kind: "omp" }, false],
+    [{ ...previous, session: null }, false],
+  ];
+  for (const [label, remove] of cases) {
+    const terminal = { address: "t7", state: "live", labels: { "powertools.tasks": JSON.stringify(label) } };
+    const { publisher, writes } = core([null, null], terminal);
+    await reportCodexSession(hookInput("resume", fresh), { publisher, pid: 10, readProcesses: ownTree });
+    assert.deepEqual(writes, remove ? [["label", "t7", "powertools.tasks="]] : [], JSON.stringify(label));
+  }
+});
+
+test("Codex clears a verified npm launcher's old label only after both writes fail", async () => {
+  const npm = { pid: 40, name: "node", argv: ["node", resolve("codex.js"), "--no-daemon"] };
+  const previous = JSON.stringify({ kind: "codex", pid: 40, session: "thread-startup", transcript: prior });
+  const terminal = { address: "t7", state: "live", foreground: npm, labels: { "powertools.tasks": previous } };
+  const calls = [];
+  const publisher = taskPublisher(env, {
+    listening: async () => true,
+    settle: async () => {},
+    run: async (_command, args) => {
+      calls.push(args);
+      if (args[0] === "get") return { stdout: JSON.stringify(terminal) };
+      if (args[2] !== "powertools.tasks=") throw new Error("write failed");
+      return { stdout: "" };
+    },
+  });
+  await reportCodexSession(hookInput("resume", fresh), { publisher, pid: 10, readProcesses: ownTree });
+  assert.deepEqual(calls.map(args => args[0]), ["get", "label", "get", "label", "label"]);
+  assert.deepEqual(calls.at(-1), ["label", "t7", "powertools.tasks="]);
+});
+
 test("Codex rejects other owners, nested headless invocations and shared daemons", async () => {
   const cases = [
     [{ ...foreground, pid: 70 }, ownTree, { address: "t7", state: "live" }],

@@ -63,6 +63,8 @@ export async function reportCodexSession(input, { env = process.env, pid = proce
       || session === "." || session === ".." || !session || /[^\w.-]/.test(session)) return;
     const owner = hookOwner(await readProcesses(), pid);
     if (!owner) return;
+    // The label uses the foreground PID. Only count the parent after verifying the npm launcher.
+    let launcherPid = null;
     await publisher("codex", { session, transcript: transcriptPath(event.transcript_path) }, foreground => {
       const args = foreground.argv;
       if (!Array.isArray(args)) return false;
@@ -77,8 +79,10 @@ export async function reportCodexSession(input, { env = process.env, pid = proce
         if (takesValue.test(args[i])) { i++; continue; }
         if (/^(?:exec|e|review|app-server|remote-control|exec-server)$/.test(args[i])) return false;
       }
+      if (firstOption === 2) launcherPid = foreground.pid;
       return true;
-    });
+    }, undefined, label => label?.kind === "codex" && typeof label.session === "string" && label.session !== session
+      && (label.pid === owner.pid || (launcherPid !== null && label.pid === launcherPid)));
   } catch { /* No hook output: Core, the process table, or stdin may be unavailable. */ }
 }
 

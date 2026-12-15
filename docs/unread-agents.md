@@ -59,7 +59,7 @@ Add a `SessionStart` entry to `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json` by
 }
 ```
 
-In Codex, open `/hooks` to review and trust the new hook, then restart with `codex --no-daemon`. Leave the hook synchronous so session changes are recorded in order. Codex may not report the session until you send the first prompt. If a launcher hides the foreground process, launch the native `codex` or `codex.exe` directly.
+In Codex, open `/hooks` to review and trust the new hook, then restart with `codex --no-daemon`. Leave the hook synchronous so session changes are recorded in order. Codex may not report the session until you send the first prompt. If a session switch fails to update the label, the hook tries to clear the old checklist. If Herdr's core is unreachable, the old checklist can remain until the next successful report. If a launcher hides the foreground process, launch the native `codex` or `codex.exe` directly.
 
 On native Windows, Claude Code and OMP also work when Herdr reports PowerShell instead of the agent, as long as that shell has one identifiable agent child. If there are multiple direct agent children or an extra launcher hides the agent, launch the native agent directly. Restart an OMP session that was already running before the extension was installed or updated. Reading the lists requires Git for Windows.
 
