@@ -1,36 +1,46 @@
-// An agent row's right-click menu, opened as a popup with props { menu: { address } }.
+// An agent row's right-click menu: Mark as read or unread, Pin or Unpin, Close.
 // ↑/↓ move, Enter runs, Esc closes. Drawn like Herdr's own menu.
+//
+// The same file is in mark-agents-unread and spaces-sidebar (`docs/check-shared.py`): each opens it
+// as a popup of its own with openAgentMenu(), and draws it when its props have `agentMenu`.
+// Its icons are the opening mod's own copies of read.svg and unread.svg.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, run, props, closeOverlay, theme, keys, window } from "herdr";
+import { agents, run, props, openOverlay, closeOverlay, theme, keys, window } from "herdr";
 import { marked, mark, unmark } from "./unread.js";
 import { formatShortcut } from "./shortcut.js";
-import * as pins from "./pins.js";
+import * as pins from "./agent-pins.js";
 
-const MOD = "mark-agents-unread";
+// The key command that marks the agent being looked at, which the agents list takes in both modes.
+const TOGGLE = "mark-agents-unread.toggle";
+
+// Opens the menu for agent `a`, as a popup of `mod` (the mod calling).
+export function openAgentMenu(mod, a) {
+  openOverlay({ mod, kind: "popup", width: 210, height: 120, props: { agentMenu: { address: a.address, mod } } });
+}
 
 // The key bound to a command, for the hint on the right, written as Herdr's menus write it.
 function shortcut(name) {
   return formatShortcut(keys().find((b) => b.action === name)?.keys, window()?.platform === "macos");
 }
 
-function rows(address) {
-  // Drawn as the list draws it: a pin just asked for shows at once (pins.js).
+function rows(address, mod) {
+  // Drawn as the list draws it: a pin just asked for shows at once (agent-pins.js).
   const a = pins.drawn(agents().filter((a) => a.address === address))[0];
   if (!a) return [];
   const unread = marked(address);
   // The toggle key acts on the agent being looked at: its hint belongs on that row only.
-  const hint = a.focused ? shortcut(`${MOD}.toggle`) : "";
+  const hint = a.focused ? shortcut(TOGGLE) : "";
   return [
-    ...(unread ? [{ label: "Mark as read", icon: `mods/${MOD}/read.svg`, hint, act: () => unmark(address) }]
-      : a.status === "idle" ? [{ label: "Mark as unread", icon: `mods/${MOD}/unread.svg`, hint, act: () => mark(address) }] : []),
+    ...(unread ? [{ label: "Mark as read", icon: `mods/${mod}/read.svg`, hint, act: () => unmark(address) }]
+      : a.status === "idle" ? [{ label: "Mark as unread", icon: `mods/${mod}/unread.svg`, hint, act: () => mark(address) }] : []),
     { label: a.pinned ? "Unpin" : "Pin to the top", icon: `mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`, act: () => pins.toggle(a) },
     ...(!a.pinned && a.status === "idle" && !unread && a.pane ? [{ label: "Close", icon: "mods/pane/close.svg", act: () => run("pane.close", { pane: a.pane }) }] : []),
   ];
 }
 
-export default class Menu {
+export default class AgentMenu {
   init(cx) {
     this.at = 0;
     this.handle = cx.focus_handle();
@@ -40,7 +50,7 @@ export default class Menu {
   render() {
     const t = theme();
     const p = props() ?? {};
-    const list = rows(p.menu?.address);
+    const list = rows(p.agentMenu?.address, p.agentMenu?.mod);
     const choose = (r) => {
       closeOverlay(p.overlay);
       r.act();

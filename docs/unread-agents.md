@@ -11,11 +11,13 @@ Marks an idle agent as unread: it goes back under Done, with the done dot, as a 
 
 - Hover over a row or right-click it to pin or unpin an agent. The row moves at once; if the pin can't be saved, it goes back. Close is available in both places for unpinned idle agents with no unread mark. Closing the pane ends its terminal.
 
-Marking the agent you are looking at keeps it marked until you leave and come back. The mark lives in the list only: the tab bar and the spaces sidebar still show the agent as idle.
+Marking the agent you are looking at keeps it marked until you leave and come back. Herdr itself still sees the agent as idle, and so do the tab bar and the sounds. The [Spaces sidebar](spaces-sidebar.md) counts it as done, on its space's number and on a folded folder.
 
 One command can be bound in `keys.json`: `mark-agents-unread.toggle` marks the agent you are looking at, or clears its mark. It is also in the command palette.
 
 **Jump to an agent:** Cmd+Alt+1 to Cmd+Alt+9 go to the first to ninth agent, in the order the list draws them.
+
+**Agents under their spaces:** in the Power Tools layout, **Settings → Look → Agents → Under their spaces** lists each space's agents in the [Spaces sidebar](spaces-sidebar.md#agents-under-their-spaces), under the space, in place of this list. The rows, the marks, pins, Close, the menu and the command work the same there, and the keys follow the order the sidebar draws.
 
 ## Agent tasks
 

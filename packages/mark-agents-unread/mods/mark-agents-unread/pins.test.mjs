@@ -5,7 +5,7 @@ import { functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 function load() {
   const store = {};
   const host = { shared: (k) => store[k], setShared: (k, v) => { store[k] = v; } };
-  const pins = functionsFrom(new URL("./pins.js", import.meta.url), host, ["KEY", "SHOW_MS", "pending", "pinnedOf", "drawn", "nextExpiry", "toggle", "served"]);
+  const pins = functionsFrom(new URL("./agent-pins.js", import.meta.url), host, ["KEY", "SHOW_MS", "pending", "pinnedOf", "drawn", "nextExpiry", "toggle", "served"]);
   return { pins, store };
 }
 

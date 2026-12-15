@@ -160,10 +160,10 @@ export class TaskReader {
     this.busy = false;
   }
 
-  // From `init`: reads now and every 4 s, while the window shows. Not in a check.
-  start(cx) {
+  // From `init`: reads now and every 4 s, while the window shows and `wanted()` says so. Not in a check.
+  start(cx, wanted = () => true) {
     if (checking()) return;
-    const tick = (cx) => { if (window()?.visible !== false) this.poll(cx); };
+    const tick = (cx) => { if (window()?.visible !== false && wanted()) this.poll(cx); };
     tick(cx);
     cx.timer.every(EVERY_MS, tick);
   }

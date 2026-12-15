@@ -16,7 +16,7 @@ Under an agent's row, its task list (OMP's todos, Claude Code's tasks or TodoWri
 
 ## Built from
 
-Install `mods/mark-agents-unread/`, merge the package keys, and point the personal layout's existing `agents` block at `mark-agents-unread`. Read `agents()` and `focused()`, keep marks by terminal address in shared `agents.unread`, and publish the drawn order with `setAgentOrder()`. Reopen the mod with menu props for its row menu. The palette command `mark-agents-unread.toggle` acts on the focused agent.
+Install `mods/mark-agents-unread/`, merge the package keys, and point the personal layout's existing `agents` block at `mark-agents-unread`. Read `agents()` and `focused()`, keep marks by terminal address in shared `agents.unread`, and publish the drawn order with `setAgentOrder()`. Reopen the mod with `agentMenu` props for its row menu. Keep the row, the menu, the marks and the pins in files the Spaces sidebar ships too (`agent-row.js`, `agent-menu.js`, `unread.js`, `agent-pins.js`), so both draw the same rows. When the layout's `agents` option is `spaces`, the layout gives this block 0 px: draw nothing, set no agent order and read no tasks, but keep settling marks, writing pin requests and taking the toggle command. The palette command `mark-agents-unread.toggle` acts on the focused agent.
 
 ## Watch out
 

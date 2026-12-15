@@ -1,6 +1,6 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list (or under each space, below). Click to
 // switch, right-click for its menu, drag to reorder.
 //
 // Modified from Herdr's `spaces` mod (version 0.1.16, Apache-2.0): see NOTICE at the repository root.
@@ -18,10 +18,11 @@
 // Drawn as Herdr 0.1.19's sheet-side spaces list: its heading (not its "Search or run" field, which only
 // opened the palette: Cmd+Shift+P and the status bar do that),
 // and the layout's Space marks option (a color dot, or the lettered square; letters without it).
+// With the layout's Agents option on "spaces", each space's agents are listed under it (agents.js).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, layoutOptions, props, home, nextCommand, notify, checking } from "herdr";
+import { spaces, machines, panes, agents, setAgentOrder, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, layoutOptions, props, home, nextCommand, notify, checking } from "herdr";
 import * as model from "./model.js";
 import * as opening from "./open.js";
 import * as external from "./external-apps.js";
@@ -31,6 +32,10 @@ import Naming from "./naming.js";
 import * as names from "./names.js";
 import { PALETTE, DEFAULT_COLOR, lettersOn, markFill } from "./colors.js";
 import { statsRow, statsSide, currentStats, STATS_KEY } from "./stats-row.js";
+import { UnderSpaces, under, urgency, agentOrder } from "./agents.js";
+import AgentMenu from "./agent-menu.js";
+import { marks } from "./unread.js";
+import { RANK } from "./agent-row.js";
 
 const MOD = "spaces-sidebar";
 const machineOf = model.machineOf;
@@ -168,7 +173,7 @@ export default class Spaces extends View {
   init(_props, cx) {
     // Opened by itself as a popup or a dialog: the menu, the naming prompt.
     const p = props();
-    const Other = p?.menu ? Menu : p?.naming ? Naming : null;
+    const Other = p?.menu ? Menu : p?.naming ? Naming : p?.agentMenu ? AgentMenu : null;
     if (Other) {
       this.other = new Other();
       this.other.init(cx);
@@ -206,6 +211,8 @@ export default class Spaces extends View {
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
     this.resetStacks();
     this.hotFolder = null; // the folder whose header the pointer is on: its + shows
+    this.hotSpace = null; // the space whose row the pointer is on: its agents' fold shows
+    this.agentsUnder = new UnderSpaces(); // the agents under their spaces (agents.js), when the layout says so
     // Background work: not in a check, which would run `hc` for real and leave the host calls,
     // timers and loop stranded. What the first draw needs is set above.
     if (checking()) return;
@@ -772,8 +779,15 @@ export default class Spaces extends View {
       const rows = [{ ...n.r, tree: null }, ...kids.map((k, j) => ({ ...k, tree: j === kids.length - 1 ? "└─" : "├─" }))];
       rows.forEach((r, j) => {
         const last = j === rows.length - 1;
-        const at = { node: n.r.w.id, kids: n.kids.map((k) => k.w.id), folder: f?.id ?? null, depth, first: j === 0, last, closes: last ? closes : [] };
+        // Its agents (agents.js): lined up with the name, after the mark (or a worktree's branch icon).
+        const below = this.showAgents && !collapsed ? this.agentsUnder.rows(t, r.w.id, 8 + INDENT * depth + (r.tree ? 44 : lettersOn() ? 27 : 24)) : [];
+        const ends = last && !below.length;
+        const at = { node: n.r.w.id, kids: n.kids.map((k) => k.w.id), folder: f?.id ?? null, depth, first: j === 0, last: ends, closes: ends ? closes : [] };
         out.push({ el: collapsed ? this.compact(r, t) : this.row(r, t, at), reveal: r.w.active });
+        below.forEach((el, k) => {
+          const end = last && k === below.length - 1;
+          out.push({ el: this.underRow(el, r.w, { ...at, first: false, last: end, closes: end ? closes : [] }, t, `${r.w.id}-${k}`), reveal: false });
+        });
       });
     };
     // Every space a folder holds, its subfolders' too: what a folded folder speaks for.
@@ -1022,7 +1036,7 @@ export default class Spaces extends View {
     const d = this.drag, o = this.over;
     const aimed = o?.on === "folder" && o.id === f.id;
     const into = aimed && o.pos === "into";
-    const urgent = f.folded ? ["blocked", "done"].find((s) => inside.some((w) => w.status === s)) : null;
+    const urgent = f.folded ? ["blocked", "done"].find((s) => inside.some((w) => this.statusOf(w) === s)) : null;
     const active = f.folded && inside.some((w) => w.active);
     const toggle = () => this.change((m) => model.setFolded(m, f.id, !f.folded));
     const open = () => this.menu("folder", { id: f.id });
@@ -1191,20 +1205,13 @@ export default class Spaces extends View {
         this.over = null;
       })
       .on_mouse_move((e, cx) => {
-        const d = this.drag;
-        if (!d) return;
+        if (!this.drag) return;
         const upper = (e.local_position?.y ?? 0) < (e.bounds?.height ?? 0) / 2;
-        const pos = at.first && upper ? "before" : "after";
-        let next = null;
-        // Only within the machine's own part of the sidebar.
-        if (d.on !== (w.machine ?? null)) next = null;
-        else if (d.kind === "folder") {
-          // Over a loose space: beside it. Over another folder's spaces: after that folder (never after
-          // the dragged folder or one inside it).
-          if (!at.folder) next = { on: "space", id: at.node, folder: null, pos };
-          else if (!model.within(this.tree, at.folder, d.id)) next = { on: "folder", id: at.folder, pos: "after" };
-        } else if (!d.fixed && d.id !== at.node) next = { on: "space", id: at.node, folder: at.folder, pos };
-        this.aim(next, cx);
+        this.aimAt(w, at, at.first && upper ? "before" : "after", cx);
+      })
+      .on_hover((hovered, cx) => {
+        const next = hovered ? w.id : this.hotSpace === w.id ? null : this.hotSpace;
+        if (next !== this.hotSpace) { this.hotSpace = next; cx.notify(); }
       })
       .on_mouse_up("left", (_e, cx) => this.release(cx, (d) => { if (d.row === w.id) run("space.select", { id: w.id }); }))
       .on_mouse_down("right", () => this.menu("space", { id: w.id, git: g ? (g.linked ? "linked" : "main") : null, nested: Boolean(tree), kids: tree ? [] : at.kids, open: this.project(w, g), stacks: own.map((s) => ({ ...s, acting: this.acting[s.id] ?? null })), on: w.machine ?? null, local: !w.machine }))
@@ -1222,8 +1229,73 @@ export default class Spaces extends View {
           .child(g ? this.gitTail(g, tree, w.name, t, w.id) : div().flex_1())
           // A dev container's stacks have a button of their own, after the project's.
           .when(own.some((s) => !s.dev), el => el.child(this.stackButton(w, own.filter((s) => !s.dev), t, "stack")))
-          .when(own.some((s) => s.dev), el => el.child(this.stackButton(w, own.filter((s) => s.dev), t, "dev"))),
+          .when(own.some((s) => s.dev), el => el.child(this.stackButton(w, own.filter((s) => s.dev), t, "dev")))
+          .when(this.showAgents && this.agentsUnder.count(w.id) > 0 && (this.hotSpace === w.id || this.agentsUnder.isFolded(w.id)), el => el.child(this.agentsFold(w, t))),
       );
+  }
+
+  // Where a drag over a space's row (or an agent row under it) would land. `pos`: "before" or "after".
+  aimAt(w, at, pos, cx) {
+    const d = this.drag;
+    let next = null;
+    // Only within the machine's own part of the sidebar.
+    if (d.on !== (w.machine ?? null)) next = null;
+    else if (d.kind === "folder") {
+      // Over a loose space: beside it. Over another folder's spaces: after that folder (never after
+      // the dragged folder or one inside it).
+      if (!at.folder) next = { on: "space", id: at.node, folder: null, pos };
+      else if (!model.within(this.tree, at.folder, d.id)) next = { on: "folder", id: at.folder, pos: "after" };
+    } else if (!d.fixed && d.id !== at.node) next = { on: "space", id: at.node, folder: at.folder, pos };
+    this.aim(next, cx);
+  }
+
+  // An agent row under space `w`: a drag over it aims after the space's block, as over the block's last
+  // row, and the drop line goes under the block's last agent row. `at`: the space row's, `last` and
+  // `closes` this row's.
+  underRow(el, w, at, t, key) {
+    const o = this.over;
+    const aimed = o?.on === "space" && o.id === at.node;
+    const inset = INDENT * (at.depth ?? 0);
+    return div()
+      .relative()
+      .id(`under-${key}`)
+      .flex_none()
+      .when(aimed && o.pos === "after" && at.last, (el) => el.child(this.line(t, "bottom", inset)))
+      .when(o?.on === "folder" && o.pos === "after" && at.closes.includes(o.id), (el) => el.child(this.line(t, "bottom", 0)))
+      .on_mouse_move((_e, cx) => { if (this.drag) this.aimAt(w, at, "after", cx); })
+      .on_mouse_up("left", (_e, cx) => this.release(cx))
+      .child(el);
+  }
+
+  // A space's state for its folder's mark and the rail: Herdr's, or done when one of its agents is
+  // marked unread (mark-agents-unread) and nothing in it is more urgent.
+  statusOf(w) {
+    const own = urgency(w.id, this.agentsBySpace ?? new Map(), this.unread ?? {});
+    return (RANK[own] ?? 0) > (RANK[w.status] ?? 0) ? own : w.status;
+  }
+
+  // The fold of a space's agents, at the end of its row: shown while the row is hovered or folded.
+  agentsFold(w, t) {
+    const folded = this.agentsUnder.isFolded(w.id);
+    return h_flex()
+      .id(`agents-fold-${w.id}`)
+      .size(18)
+      .mr(-4)
+      .flex_none()
+      .rounded(4)
+      .items_center()
+      .justify_center()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(folded ? "Show agents" : "Hide agents")
+      // Its own press: the row's would begin a drag, and the release would select the space.
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.agentsUnder.toggle(w.id);
+        cx.notify();
+      })
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none());
   }
 
   // Space marks "letter": the colored square with the space's first letter, or its leading emoji.
@@ -1326,7 +1398,7 @@ export default class Spaces extends View {
       .child(letters ? div().size(18).flex_none().child(this.letterMark(label, fill))
         : emoji ? div().text_size(14).child(emoji)
         : div().size(14).rounded(5).bg(fill).opacity(w.active ? 1 : 0.75))
-      .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .child(div().absolute().right(2).text_size(10).text_color(tone(t, this.statusOf(w))).child(glyph(this.statusOf(w)))));
   }
 
   // A color for each space that has none, the least used first. A space no longer listed loses its
@@ -1408,7 +1480,22 @@ export default class Spaces extends View {
     const collapsed = narrow();
     const sp = spaces();
     this.assignColors(sp);
+    // Agents by space and the unread marks, for the folders' and the rail's marks (statusOf()).
+    this.unread = marks();
+    this.agentsBySpace = new Map();
+    for (const a of agents()) {
+      if (!this.agentsBySpace.has(a.space)) this.agentsBySpace.set(a.space, []);
+      this.agentsBySpace.get(a.space).push(a);
+    }
+    // The agents under their spaces (the layout's Agents option): the agents list, in a 0 px block,
+    // leaves the order to this one.
+    this.showAgents = under();
+    if (this.showAgents) {
+      this.agentsUnder.prepare();
+      if (!checking()) this.agentsUnder.prune(sp);
+    }
     const list = this.grouped(t, collapsed);
+    if (this.showAgents) setAgentOrder(agentOrder(this.agentsUnder.groups, sp.map((s) => s.id)));
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {

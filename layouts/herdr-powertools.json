@@ -192,10 +192,39 @@
         }
       ]
     },
+    "agents": {
+      "kind": "choice",
+      "label": "Agents",
+      "description": "Where agents are listed: in a list of their own under the spaces, or under each space.",
+      "default": "list",
+      "choices": [
+        {
+          "value": "list",
+          "label": "Separate list"
+        },
+        {
+          "value": "spaces",
+          "label": "Under their spaces"
+        }
+      ],
+      "set": {
+        "spaces": {
+          "agents": {
+            "size": {
+              "px": 0
+            },
+            "min": 0
+          },
+          "sidebar-lists": {
+            "divider": null
+          }
+        }
+      }
+    },
     "helpers": {
       "kind": "choice",
       "label": "Helpers",
-      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
+      "description": "How an agent's helpers start, in the list or under its space. Your own folds are kept.",
       "default": "show",
       "choices": [
         {

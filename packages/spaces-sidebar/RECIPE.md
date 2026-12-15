@@ -6,7 +6,7 @@ Group spaces by project or client, fold a group when you are done with it, and s
 
 ## What you see
 
-Give each machine its own section in the Spaces sidebar. Mix folder headers and loose spaces at its root. Indent folder members one level, and nest a worktree under its repository. A folded header shows its count and an attention dot. A badge on the space avatar counts agents in the most urgent status color. Show DDEV, Compose and dev-container controls at the end of the row.
+Give each machine its own section in the Spaces sidebar. Mix folder headers and loose spaces at its root. Indent folder members one level, and nest a worktree under its repository. A folded header shows its count and an attention dot. A badge on the space avatar counts agents in the most urgent status color. Show DDEV, Compose and dev-container controls at the end of the row. When the layout's `agents` option is `spaces`, list each space's agents under it with the Agents list's rows (the same `agent-row.js`, `agent-menu.js`, `unread.js` and `agent-pins.js` files), helpers under their agent, pinned agents first, and a chevron at the row's end that folds a space's agents and is remembered. Publish that order with `setAgentOrder()`.
 
 ## How it behaves
 
