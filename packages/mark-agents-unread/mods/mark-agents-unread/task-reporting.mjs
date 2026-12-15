@@ -3,7 +3,7 @@ import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { windowsTaskChildren } from "./task-processes.js";
+import { windowsTaskChildren } from "./task-processes.mjs";
 
 /** @typedef {{pid: number, name: string, argv: string[]}} Foreground */
 /** @typedef {{transcript: string|null, session?: string}} Session */

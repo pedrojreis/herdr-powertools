@@ -16,7 +16,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, home, window, checking } from "herdr";
 import { needsGit, sh } from "./sh.js";
-import { isPowerShell, windowsTaskChildren } from "./task-processes.js";
+import { isPowerShell, windowsTaskChildren } from "./task-processes.mjs";
 import { KINDS, CLAUDE_SESSION_BYTES, kindOf, foregroundPid, locate, parse, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
 
 const EVERY_MS = 4000;

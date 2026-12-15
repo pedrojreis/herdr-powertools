@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { type TaskPublisher, taskPublisher, transcriptPath, windowsTaskChild } from "./task-reporting.mjs";
-import { isPowerShell } from "./task-processes.js";
+import { isPowerShell } from "./task-processes.mjs";
 
 type Binding = { path: string | null; sent: boolean; pending: boolean };
 

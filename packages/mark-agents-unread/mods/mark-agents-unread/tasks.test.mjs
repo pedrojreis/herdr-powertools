@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 import * as data from "./task-data.js";
-import * as processes from "./task-processes.js";
+import * as processes from "./task-processes.mjs";
 
 const { parse, kindOf, windowed, current, readOutput, nextState, drawnStatus, earlier } = data;
 
