@@ -432,6 +432,27 @@ test("PowerShell-wrapped Claude and OMP use their own live child processes", asy
 
 test("Codex reads the current native transcript, then its rollout by exact session ID", async (t) => {
   const h = taskHost(t), exact = `${h.dir}/exact rollout.jsonl`;
+test("an agent herdr-core resumed after a restart is found under its hc.exe __resume wrapper", async (t) => {
+  const h = taskHost(t), transcript = `${h.dir}/omp.jsonl`;
+  writeFileSync(transcript, edited("Resumed tasks"));
+  const omp = h.add("t1", "omp", 41, { "powertools.tasks": native("omp", 102, { started: "1", transcript }) });
+  omp.foreground.name = "pwsh.exe";
+  const wrapper = { pid: 50, parent: 41, name: "hc.exe", started: "1", resume: true };
+  const o = { pid: 102, parent: 50, name: "omp.exe", started: "1" };
+  h.processRows([wrapper, o]);
+  assert.deepEqual(await h.poll(), listWith("Resumed tasks"));
+  // Only `__resume`: another hc.exe (a `hc run` from the shell) is not looked through.
+  h.processRows([{ ...wrapper, resume: false }, o]);
+  assert.equal(await h.poll(), null);
+  // Two wrappers, or a wrapper beside an agent of the shell's own, are ambiguous.
+  h.processRows([wrapper, { ...wrapper, pid: 51 }, o]);
+  assert.equal(await h.poll(), null);
+  h.processRows([wrapper, o, { ...o, pid: 103, parent: 41 }]);
+  assert.equal(await h.poll(), null);
+  h.processRows([wrapper, o]);
+  assert.deepEqual(await h.poll(), listWith("Resumed tasks"));
+});
+
   const folder = `${h.codex}/sessions/2026/12/15`;
   mkdirSync(folder, { recursive: true });
   writeFileSync(`${folder}/rollout-2026-12-15-01a.jsonl`, planned("Session plan"));
