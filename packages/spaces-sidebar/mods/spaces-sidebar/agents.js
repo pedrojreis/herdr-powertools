@@ -8,6 +8,11 @@
 // marks, writes the pins asked for here (agent-pins.js) and takes `mark-agents-unread.toggle`. This
 // file only reads those, sets the agent order (pinned agents first in each space, spaces in sidebar
 // order) and keeps which spaces have their agents folded, in localStorage `agents.folded`.
+//
+// Each agent's task list (tasks.js, the same file as in mark-agents-unread) goes between its row
+// and its helpers, and a kept helper's under the helper, as in the list. The hidden list reads no
+// tasks while the agents are here; this view reads them instead (`start()`), unless the Agent tasks
+// switch is off.
 
 import { panes, spaces, focused, layoutOptions, machines } from "herdr";
 import { tree, labelsOf, nameUnder, helperChoices, helpersOf, kidStatus, agentRow, subRow, RANK } from "./agent-row.js";
@@ -15,6 +20,7 @@ import { openAgentMenu } from "./agent-menu.js";
 import * as pins from "./agent-pins.js";
 import * as alias from "./alias.js";
 import { hidden as namesHidden } from "./names.js";
+import { TaskReader, TaskView } from "./tasks.js";
 
 const MOD = "spaces-sidebar";
 const FOLDED = "agents.folded";
@@ -82,7 +88,14 @@ export function agentOrder(groups, order) {
 export class UnderSpaces {
   constructor() {
     this.hovered = null;
+    this.tasks = new TaskReader();
+    this.taskView = new TaskView();
     try { this.folded = new Set(JSON.parse(localStorage.getItem(FOLDED) ?? "[]")); } catch { this.folded = new Set(); }
+  }
+
+  // From the sidebar's `init`, outside a check: reads tasks only while the agents are drawn here.
+  start(cx) {
+    this.tasks.start(cx, under);
   }
 
   // Once per render, before the rows.
@@ -92,6 +105,7 @@ export class UnderSpaces {
     this.listed = listed;
     this.all = all;
     this.groups = bySpace(pins.drawn(list), all);
+    this.byAddress = new Map(list.map((a) => [a.address, a]));
     this.labelOf = labelsOf(list, panes(), spaces());
     this.choices = helperChoices();
     this.shown = focused()?.agent ?? null;
@@ -142,11 +156,19 @@ export class UnderSpaces {
       const subs = tree(this.all, a.address);
       const helpers = helpersOf(a, subs, this.listed, this.choices);
       const r = this.row(t, a, pl, subs, helpers);
-      if (helpers.folded) return [r];
-      return [r, ...subs.map((s) => subRow(t, s, {
-        unified: true, listed: this.listed, shown: this.shown, hidden: this.hidden, pl: pl + 4,
-        compact: this.width - pl - 13 * s.lines.length < 205,
-      }))];
+      // Its tasks between the row and its helpers, lined up with its icon (tasks.js).
+      const tasks = this.taskView.rows(t, a, this.tasks.get(a.address), { indent: pl, hidden: this.hidden });
+      if (helpers.folded) return [r, ...tasks];
+      return [r, ...tasks, ...subs.flatMap((s) => {
+        // A kept helper's tasks under it, lined up with its icon (13 px a tree line).
+        const agent = this.byAddress.get(s.t.address);
+        const own = agent ? this.tasks.get(s.t.address) : null;
+        return [subRow(t, s, {
+          unified: true, listed: this.listed, shown: this.shown, hidden: this.hidden, pl: pl + 4,
+          compact: this.width - pl - 13 * s.lines.length < 205,
+          chip: agent ? this.taskView.chip(t, agent, own) : null,
+        }), ...(agent ? this.taskView.rows(t, agent, own, { indent: pl + 4 + 13 * s.lines.length, hidden: this.hidden }) : [])];
+      })];
     });
   }
 
@@ -173,6 +195,7 @@ export class UnderSpaces {
       subs,
       helpers,
       listed: this.listed,
+      chip: this.taskView.chip(t, a, this.tasks.get(a.address)),
       pl,
     });
   }

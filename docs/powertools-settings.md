@@ -10,7 +10,7 @@ Under **File Explorer**, enter the extensions to open in their system default ap
 
 **Add launcher…** accepts a menu name, a unique ID, and the file or folder targets. For a command, enter each argument on its own line. You can also configure file extensions, search-match arguments, or a macOS bundle identifier. Editing a launcher here keeps its definitions for other operating systems. **Restore defaults…** asks before replacing the list with the built-in presets. [External app file format](external-apps.md)
 
-**Features** controls the background work of [Agent Usage](usage.md), [Machine stats](machine-stats.md), [Docker and DDEV in Spaces](spaces-sidebar.md) and [Spotify Mini](spotify-mini.md). Each starts on when installed and supported. Switch it off to stop new work and hide its controls. An existing command can finish. Turning a feature back on restores your preferences. While Machine stats is on, choose a **Stats refresh** interval of 10, 30 or 60 seconds.
+**Features** controls the background work of [Agent Usage](usage.md), [Machine stats](machine-stats.md), [Docker and DDEV in Spaces](spaces-sidebar.md), [Agent tasks](unread-agents.md#agent-tasks) and [Spotify Mini](spotify-mini.md). Each starts on when installed and supported. Switch it off to stop new work and hide its controls. An existing command can finish. Turning a feature back on restores your preferences. While Machine stats is on, choose a **Stats refresh** interval of 10, 30 or 60 seconds.
 
 ![Power Tools Settings showing the four feature switches and Stats refresh](images/settings-features.webp)
 

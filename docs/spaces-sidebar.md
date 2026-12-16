@@ -52,7 +52,7 @@ An agent's row works as it does in the Agents list. Click it to go to the agent,
 
 Click the arrow at the end of a space’s row to hide or show its agents. The arrow stays visible whenever the space has agent rows. Docker and DDEV buttons line up whether or not a space has agents. The space's number still counts them, in the color of the most urgent one. The sidebar remembers which spaces are folded. `agent.next`, `agent.prev` and `agent.select:N` follow the order drawn: spaces from top to bottom, folded ones included, and pinned agents first within each space. On the rail, each space keeps its mark and its status glyph, and there are no agent rows.
 
-[Agent tasks](unread-agents.md#agent-tasks) show in the Agents list only, for now.
+[Agent tasks](unread-agents.md#agent-tasks) show here as they do in the Agents list: an agent's count on its row, and its list between its row and its helpers. A helper with a pane of its own shows its tasks under it. Turn them off with **Agent tasks** in [Power Tools Settings → Features](powertools-settings.md).
 
 In a layout of your own, add the same `agents` option with its `set`, and keep a block of `mark-agents-unread` in it: in **Under their spaces**, that block is 0 px tall and draws nothing, but it still takes the unread key, settles the marks and writes the pins.
 

@@ -16,7 +16,7 @@ Use the sort button beside **Agents** to switch between **Priority** and **Group
 - **Pin or unpin.** Click the pin that appears when you hover over a row, or right-click the row and choose **Pin to the top** or **Unpin**. The row moves at once. If the pin can't be saved, the row moves back.
 - **Close an agent.** Hover over the row or right-click it and choose **Close**. This ends its terminal. Close is available for idle agents with a pane, no pin and no unread mark.
 
-In the Power Tools layout, **Settings → Look → Agents → Under their spaces** moves agent rows into the [Spaces Sidebar](spaces-sidebar.md#agents-under-their-spaces). Pins, unread marks, Close and the row menu work there too. The numbered shortcuts follow the new order. Choose **Separate list** to see task lists.
+In the Power Tools layout, **Settings → Look → Agents → Under their spaces** moves agent rows into the [Spaces Sidebar](spaces-sidebar.md#agents-under-their-spaces). Pins, unread marks, Close and the row menu work there too. The numbered shortcuts follow the new order. Task lists show under the agents there too.
 
 ## Mark an agent unread
 
@@ -32,14 +32,14 @@ For the focused agent, use **Mark Agent Unread / Read** in the command palette o
 
 ## Agent tasks
 
-The separate Agents list shows Claude Code's tasks, Codex's plan and OMP's todos under each agent's row. Edits you make with OMP's `/todo` appear here too. For Claude Code, the sidebar supports both TaskCreate and the older TodoWrite lists. It rebuilds completed lists from the session transcript when Claude Code deletes the task files.
+The Agents list shows Claude Code's tasks, Codex's plan and OMP's todos under each agent's row, and so does the [Spaces Sidebar](spaces-sidebar.md#agents-under-their-spaces) while agents are under their spaces. Edits you make with OMP's `/todo` appear here too. For Claude Code, the sidebar supports both TaskCreate and the older TodoWrite lists. It rebuilds completed lists from the session transcript when Claude Code deletes the task files.
 
 - **The agent you are looking at, and one that needs you,** show the whole list: done tasks ticked and struck through, the one in progress with a spinner, the rest still to do. Past 8 lines the earliest tasks fold into "N earlier", which says how many of them aren't done (hover it to read them, click it for the whole list), and the end into "N more".
 - **Any other agent** shows one line under its row while it works, the task it is on, and only its count on its row ("2/5", "✓ 3/3") once it is done.
 - **The count on the row** shows or folds the list by hand.
 - **A task the agent stopped in the middle of** shows a ✕: a log keeps it "in progress" after the agent was interrupted, so the spinner shows only while the agent works.
 
-The sidebar reads local agents' own task lists every four seconds while Herdr's window is visible. If Power Tools cannot match an agent to a session, it shows no list rather than guessing by project folder.
+The sidebar reads local agents' own task lists every four seconds while Herdr's window is visible. If Power Tools cannot match an agent to a session, it shows no list rather than guessing by project folder. To hide task lists and stop reading them, turn off **Agent tasks** in [Power Tools Settings → Features](powertools-settings.md).
 
 ### Set up task lists
 

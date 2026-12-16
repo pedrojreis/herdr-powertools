@@ -4,7 +4,15 @@ import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 
 const source = (name) => new URL(name, import.meta.url);
 const rows = functionsFrom(source("./agent-row.js"), {}, ["tree", "kidStatus", "RANK"]);
-const { bySpace, agentOrder, agentSnapshot, UnderSpaces } = functionsFrom(source("./agents.js"), rows, ["bySpace", "agentOrder", "agentSnapshot", "UnderSpaces"]);
+// Task lists (tasks.js) are tested in mark-agents-unread; here a stand-in says what each agent has.
+const taskLists = new Map();
+const started = [];
+class TaskReader { get(address) { return taskLists.get(address) ?? null; } start(_cx, wanted) { started.push(wanted); } }
+class TaskView {
+  rows(_t, a, tasks, { indent }) { return tasks ? [`tasks of ${a.address} at ${indent}`] : []; }
+  chip(_t, a, tasks) { return tasks ? `chip of ${a.address}` : null; }
+}
+const { bySpace, agentOrder, agentSnapshot, UnderSpaces, under } = functionsFrom(source("./agents.js"), { ...rows, TaskReader, TaskView }, ["bySpace", "agentOrder", "agentSnapshot", "UnderSpaces", "under"]);
 
 const agent = (address, space, more = {}) => ({ address, space, status: "idle", pinned: false, ...more });
 const live = (address, parent, status) => ({ address, parent, state: "live", status });
@@ -200,4 +208,39 @@ test("a worktree badge stays inside the mark and does not move the label", () =>
       if (count) assert.ok("absolute" in slot.children[1].props);
     }
   }
+});
+
+test("each agent's tasks go between its row and its helpers, a kept helper's under the helper", () => {
+  const host = {
+    ...rows, TaskReader, TaskView,
+    helpersOf: () => ({ folded: false, forced: false }),
+    subRow: (_t, s, o) => `helper ${s.t.address}${o.chip ? ` with ${o.chip}` : ""}`,
+  };
+  const { UnderSpaces } = functionsFrom(source("./agents.js"), host, ["UnderSpaces"]);
+  const u = new UnderSpaces();
+  u.row = (_t, a, _pl, _subs, _helpers) => `row ${a.address}`;
+  const list = [agent("t1", "a"), agent("t2", "a")];
+  u.all = [live("t2", "t1", "working"), live("t3", "t1", "working")];
+  u.groups = bySpace(list, u.all);
+  u.byAddress = new Map(list.map((a) => [a.address, a]));
+  u.listed = new Map();
+  u.width = 268;
+  taskLists.clear();
+  taskLists.set("t1", [{ text: "Build", status: "active" }]);
+  taskLists.set("t2", [{ text: "Check", status: "pending" }]);
+  assert.deepEqual([...u.rows({}, "a", 30)], [
+    "row t1",
+    "tasks of t1 at 30",
+    "helper t2 with chip of t2",
+    "tasks of t2 at 47",
+    "helper t3",
+  ]);
+  taskLists.clear();
+  assert.deepEqual([...u.rows({}, "a", 30)], ["row t1", "helper t2", "helper t3"]);
+});
+
+test("the sidebar reads tasks only while the agents are under their spaces", () => {
+  started.length = 0;
+  new UnderSpaces().start({});
+  assert.deepEqual(started, [under]);
 });

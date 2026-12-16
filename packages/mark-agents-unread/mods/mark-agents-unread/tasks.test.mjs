@@ -241,9 +241,10 @@ function taskHost(t) {
     },
   }, ["sh"]);
   const agents = [], terminals = [];
-  let runs = 0, intercept, processRows, processReads = 0;
+  let runs = 0, intercept, processRows, processReads = 0, features;
   const { TaskReader } = functionsFrom(new URL("./tasks.js", import.meta.url), {
     ...data, ...processes, home, window, agents: () => agents, terminals: () => terminals,
+    checking: () => false, shared: (key) => (key === "powertools.features" ? features : undefined),
     needsGit: () => processRows !== undefined,
     async exec() {
       processReads++;
@@ -263,6 +264,7 @@ function taskHost(t) {
     get runs() { return runs; },
     get processReads() { return processReads; },
     processRows(rows) { processRows = rows; },
+    features(value) { features = value; },
     add(address, app, pid, labels = {}) {
       agents.push({ address, app });
       const terminal = { address, foreground: pid ? { pid } : null, labels };
@@ -430,8 +432,6 @@ test("PowerShell-wrapped Claude and OMP use their own live child processes", asy
   assert.equal(await h.poll("t2"), null);
 });
 
-test("Codex reads the current native transcript, then its rollout by exact session ID", async (t) => {
-  const h = taskHost(t), exact = `${h.dir}/exact rollout.jsonl`;
 test("an agent herdr-core resumed after a restart is found under its hc.exe __resume wrapper", async (t) => {
   const h = taskHost(t), transcript = `${h.dir}/omp.jsonl`;
   writeFileSync(transcript, edited("Resumed tasks"));
@@ -453,6 +453,8 @@ test("an agent herdr-core resumed after a restart is found under its hc.exe __re
   assert.deepEqual(await h.poll(), listWith("Resumed tasks"));
 });
 
+test("Codex reads the current native transcript, then its rollout by exact session ID", async (t) => {
+  const h = taskHost(t), exact = `${h.dir}/exact rollout.jsonl`;
   const folder = `${h.codex}/sessions/2026/12/15`;
   mkdirSync(folder, { recursive: true });
   writeFileSync(`${folder}/rollout-2026-12-15-01a.jsonl`, planned("Session plan"));
@@ -566,4 +568,24 @@ test("an in-flight result cannot restore tasks after a foreground change or a mi
   });
   assert.equal(await h.poll(), null); // even a switch away and back invalidates the old read
   assert.deepEqual(await h.poll(), listWith("New tasks"));
+});
+
+test("the Agent tasks switch: off reads nothing and shows nothing, on again reads afresh", async (t) => {
+  const h = taskHost(t), path = `${h.dir}/omp.jsonl`;
+  h.add("t1", "omp", 11, { "powertools.tasks": native("omp", 11, { transcript: path }) });
+  writeFileSync(path, edited("First tasks"));
+  assert.deepEqual(await h.poll(), listWith("First tasks"));
+  h.features({ agent_tasks: false });
+  assert.equal(h.reader.get("t1"), null);
+  // A tick while off forgets the lists and runs no shell.
+  const timers = [];
+  const runs = h.runs;
+  h.reader.start({ ...h.cx, timer: { every: (_ms, fn) => timers.push(fn) } });
+  assert.equal(h.runs, runs);
+  assert.equal(h.reader.bindings.size, 0);
+  h.features({ agent_tasks: true, machine_stats: false });
+  writeFileSync(path, edited("Later tasks"));
+  assert.deepEqual(await h.poll(), listWith("Later tasks"));
+  h.features(undefined); // no shared preferences: on
+  assert.deepEqual(h.reader.get("t1"), listWith("Later tasks"));
 });

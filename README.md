@@ -82,7 +82,7 @@ See who needs you and what each agent is working on. Group agents by priority or
 
 ![The Agents list before and after an idle agent moves from Idle to Done when marked unread](docs/images/unread-agents.webp)
 
-- **Follow tasks.** The separate Agents list shows [task progress for Claude Code, Codex and OMP](docs/unread-agents.md#set-up-task-lists). It expands the checklist for the agent you're looking at and any agent that needs you. Other working agents show their current task.
+- **Follow tasks.** The Agents list, or the Spaces sidebar with agents under their spaces, shows [task progress for Claude Code, Codex and OMP](docs/unread-agents.md#set-up-task-lists). It expands the checklist for the agent you're looking at and any agent that needs you. Other working agents show their current task.
 - **Come back to an answer.** Click the ring on an idle agent to mark it unread. The dot stays until you return, clear it or the agent starts working again.
 
 <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> to <kbd>9</kbd> jump to the first nine agents in list order. [Everything about the Agents Sidebar](docs/unread-agents.md)

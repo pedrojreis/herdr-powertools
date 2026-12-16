@@ -11,15 +11,24 @@
 // 8 lines: task-data.js, `windowed`); another agent shows one line, the task it is on, while it
 // works, and only its count, on its row, once it is done. The count on the row folds and unfolds
 // the list by hand; that choice lasts until the mod reloads.
+//
+// This file is the same in mark-agents-unread and spaces-sidebar (docs/check-shared.py): the list
+// reads and draws tasks in its own rows, the sidebar under its spaces' agents, never both at once.
+// The Agent tasks switch (shared `powertools.features`, `agent_tasks`) turns both off: no reads,
+// and no chip or rows.
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, exec, home, window, checking } from "herdr";
+import { agents, terminals, exec, home, window, checking, shared } from "herdr";
 import { needsGit, sh } from "./sh.js";
 import { isPowerShell, windowsTaskChildren } from "./task-processes.mjs";
 import { KINDS, CLAUDE_SESSION_BYTES, kindOf, foregroundPid, locate, parse, nextState, readOutput, windowed, earlier, current, drawnStatus } from "./task-data.js";
 
 const EVERY_MS = 4000;
+
+// The Agent tasks switch in Power Tools Settings → Features. On unless set to false, so an install
+// without the shared preferences shows tasks.
+export const enabled = () => (shared("powertools.features") ?? {}).agent_tasks !== false;
 // The home folder with forward slashes, as the script's globs want it on Windows too.
 const homeDir = () => String(home() ?? "").replace(/\\/g, "/");
 
@@ -170,15 +179,20 @@ export class TaskReader {
     this.busy = false;
   }
 
-  // From `init`: reads now and every 4 s, while the window shows and `wanted()` says so. Not in a check.
+  // From `init`: reads now and every 4 s, while the window shows, the switch is on and `wanted()`
+  // says so. Not in a check. Off, it forgets what it read: turned on again, lists start fresh.
   start(cx, wanted = () => true) {
     if (checking()) return;
-    const tick = (cx) => { if (window()?.visible !== false && wanted()) this.poll(cx); };
+    const tick = (cx) => {
+      if (!enabled()) { this.bindings.clear(); this.children.clear(); return; }
+      if (window()?.visible !== false && wanted()) this.poll(cx);
+    };
     tick(cx);
     cx.timer.every(EVERY_MS, tick);
   }
 
   get(address) {
+    if (!enabled()) return null;
     return this.bindings.get(address)?.tasks ?? null;
   }
 

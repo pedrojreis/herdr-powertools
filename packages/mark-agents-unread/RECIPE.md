@@ -16,7 +16,7 @@ Cmd+Alt+P steps through agents needing attention, longest wait first, then finis
 
 Click the ring or choose **Mark as unread** from an idle agent's menu. In the priority view, an unpinned idle agent moves to Done. Click the dot or choose **Mark as read** to clear the mark. It also clears when the user returns from another pane or the agent starts working again.
 
-Show OMP's todos, Claude Code's tasks or TodoWrite list, and Codex's plan. Expand the list for the focused agent and any agent that needs attention. Tick and strike through completed tasks. Fold lists longer than eight lines into "N earlier" (including the unfinished count) and "N more". For other working agents, show only the current task. Click the count ("2/5", "✓ 3/3") to fold or expand the list.
+Show OMP's todos, Claude Code's tasks or TodoWrite list, and Codex's plan. Expand the list for the focused agent and any agent that needs attention. Tick and strike through completed tasks. Fold lists longer than eight lines into "N earlier" (including the unfinished count) and "N more". For other working agents, show only the current task. Click the count ("2/5", "✓ 3/3") to fold or expand the list. When `shared("powertools.features")?.agent_tasks` is false, read no logs and show no counts or lists.
 
 ## Built from
 
