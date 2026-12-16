@@ -102,6 +102,22 @@ export function replayClaude(lines) {
   return clean([...tasks].sort((a, b) => Number(a[0]) - Number(b[0])).map(([, t]) => task(t.subject, t.status)));
 }
 
+// A JavaScript string literal's value, quotes included in `literal`. Only the escapes the language
+// defines; a malformed one throws, and the plan is not read.
+const SIMPLE = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v" };
+function jsString(literal) {
+  return literal.slice(1, -1).replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|(\r\n|[\n\r\u2028\u2029])|0(?![0-9])|([^xu0-9])|([\s\S]))/g,
+    (_s, hex, point, unit, newline, simple, bad) => {
+      if (hex) return String.fromCharCode(parseInt(hex, 16));
+      if (point) return String.fromCodePoint(parseInt(point, 16));
+      if (unit) return String.fromCharCode(parseInt(unit, 16));
+      if (newline) return "";
+      if (simple !== undefined) return SIMPLE[simple] ?? simple;
+      if (bad !== undefined) throw new SyntaxError("unsupported escape");
+      return "\0";
+    });
+}
+
 // In code mode the transcript keeps the source, not the arguments passed to the tool.
 // Accept a standalone call, optionally wrapped in text(). Never evaluate transcript code.
 // Convert only literal strings, keys and punctuation to JSON, leaving structure to JSON.parse.
@@ -119,10 +135,8 @@ function execPlan(input) {
     at = token.lastIndex;
     const value = match[1];
     if ((value === "}" || value === "]") && json.at(-1) === ",") json.pop();
-    if (value.startsWith("'")) {
-      const body = value.slice(1, -1).replace(/\\.|"/g, (s) => s === "\\'" ? "'" : s === '"' ? '\\"' : s);
-      json.push('"' + body + '"');
-    } else if (/^[a-zA-Z_]/.test(value)) json.push(JSON.stringify(value));
+    if (value.startsWith("'") || value.startsWith('"')) json.push(JSON.stringify(jsString(value)));
+    else if (/^[a-zA-Z_]/.test(value)) json.push(JSON.stringify(value));
     else json.push(value);
   }
   const end = call[1] ? /^\s*\)\s*\)\s*;?\s*$/ : /^\s*\)\s*;?\s*$/;

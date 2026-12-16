@@ -35,6 +35,8 @@ export async function windowsTaskChildren(roots, run) {
     // Only a shell with a single wrapper: two of them, or a wrapper beside an agent, is ambiguous.
     const byShell = new Map();
     for (const [pid, shell] of wrappers) byShell.set(shell, byShell.has(shell) ? null : pid);
+    // A direct agent beside a wrapper is ambiguous whatever the wrapper runs, even nothing yet.
+    for (const shell of byShell.keys()) if (children.has(shell)) byShell.set(shell, null);
     const single = new Map([...byShell].filter(([, pid]) => pid != null).map(([shell, pid]) => [pid, shell]));
     for (const [shell, pid] of byShell) if (pid == null) children.set(shell, null);
     if (single.size) {

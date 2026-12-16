@@ -7,7 +7,7 @@ const rows = functionsFrom(source("./agent-row.js"), {}, ["tree", "kidStatus", "
 // Task lists (tasks.js) are tested in mark-agents-unread; here a stand-in says what each agent has.
 const taskLists = new Map();
 const started = [];
-class TaskReader { get(address) { return taskLists.get(address) ?? null; } start(_cx, wanted) { started.push(wanted); } }
+class TaskReader { get(address) { return taskLists.get(address) ?? null; } start(_cx, wanted) { started.push(wanted); } observe() { return true; } }
 class TaskView {
   rows(_t, a, tasks, { indent }) { return tasks ? [`tasks of ${a.address} at ${indent}`] : []; }
   chip(_t, a, tasks) { return tasks ? `chip of ${a.address}` : null; }

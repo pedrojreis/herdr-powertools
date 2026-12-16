@@ -85,6 +85,16 @@ test("Codex: a literal plan inside exec, including JavaScript keys, quotes and t
   ]);
 });
 
+test("Codex: JavaScript string escapes in an exec plan are decoded, a malformed one drops the plan", () => {
+  const input = (step) => `await tools.update_plan({plan: [{step: ${step}, status: "pending"}]});`;
+  assert.deepEqual(parse("codex", codexExec(input(String.raw`'Phase\x20one\u0021 \u{1F600}\t\v\0end'`))), [
+    { text: "Phase one! \u{1F600}\t\v\0end", status: "pending" },
+  ]);
+  assert.deepEqual(parse("codex", codexExec(input(String.raw`"say \"hi\" \q"`))), [{ text: 'say "hi" q', status: "pending" }]);
+  assert.equal(parse("codex", codexExec(input(String.raw`'bad \x2'`))), null);
+  assert.equal(parse("codex", codexExec(input(String.raw`'octal \12'`))), null);
+});
+
 test("Codex: ignore quoted examples, unrelated calls, failed calls and computed plans", () => {
   const call = 'await tools.update_plan({plan:[{step:"Example",status:"pending"}]})';
   for (const line of [
@@ -449,6 +459,9 @@ test("an agent herdr-core resumed after a restart is found under its hc.exe __re
   assert.equal(await h.poll(), null);
   h.processRows([wrapper, o, { ...o, pid: 103, parent: 41 }]);
   assert.equal(await h.poll(), null);
+  // Even when the wrapper has not started its agent yet: the direct one is not taken.
+  h.processRows([wrapper, { ...o, parent: 41 }]);
+  assert.equal(await h.poll(), null);
   h.processRows([wrapper, o]);
   assert.deepEqual(await h.poll(), listWith("Resumed tasks"));
 });
@@ -588,4 +601,45 @@ test("the Agent tasks switch: off reads nothing and shows nothing, on again read
   assert.deepEqual(await h.poll(), listWith("Later tasks"));
   h.features(undefined); // no shared preferences: on
   assert.deepEqual(h.reader.get("t1"), listWith("Later tasks"));
+});
+
+test("the switch turned off mid-read drops the read, and a quick off and on reads afresh", async (t) => {
+  const h = taskHost(t), path = `${h.dir}/omp.jsonl`;
+  h.add("t1", "omp", 11, { "powertools.tasks": native("omp", 11, { transcript: path }) });
+  writeFileSync(path, edited("First tasks"));
+  assert.deepEqual(await h.poll(), listWith("First tasks"));
+  appendFileSync(path, edited("Read while turning off"));
+  h.intercept((result) => {
+    h.features({ agent_tasks: false });
+    assert.equal(h.reader.get("t1"), null); // observed: forgets and invalidates the read in flight
+    return result;
+  });
+  assert.equal(await h.poll(), null);
+  assert.equal(h.reader.bindings.size, 0);
+  const runs = h.runs;
+  h.reader.poll(h.cx); // off: a poll started anyway runs no shell
+  await h.settle();
+  assert.equal(h.runs, runs);
+  // Off and on again between two ticks: observed by a read (a render), the next read starts cold.
+  h.features({ agent_tasks: true });
+  assert.deepEqual(await h.poll(), listWith("Read while turning off"));
+  h.features({ agent_tasks: false });
+  h.reader.observe();
+  h.features({ agent_tasks: true });
+  assert.equal(h.reader.get("t1"), null);
+  assert.deepEqual(await h.poll(), listWith("Read while turning off"));
+});
+
+test("a read checks before every command that its mod still draws the agents", async (t) => {
+  const h = taskHost(t), path = `${h.dir}/omp.jsonl`;
+  h.add("t1", "omp", 11, { "powertools.tasks": native("omp", 11, { transcript: path }) });
+  writeFileSync(path, edited("Tasks"));
+  let wanted = false;
+  h.reader.wanted = () => wanted;
+  const runs = h.runs;
+  // poll() itself doesn't look at the mode (the tick does): the page loop must stop the read.
+  assert.equal(await h.poll(), null);
+  assert.equal(h.runs, runs);
+  wanted = true;
+  assert.deepEqual(await h.poll(), listWith("Tasks"));
 });

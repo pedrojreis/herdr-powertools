@@ -295,6 +295,8 @@ export default class Agents extends View {
     const t = theme();
     if (this.other) return this.other.render();
     if (props()?.sortMenu) return this.sortMenu(t);
+    // The Agent tasks switch: off, forget the lists now, not on the next tick (tasks.js).
+    this.tasks.observe();
     const collapsed = narrow();
     const sort = sortOf();
     // Hide names: read here, used by subRow() too.
