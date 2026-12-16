@@ -100,7 +100,6 @@ export class UnderSpaces {
 
   // Once per render, before the rows.
   prepare({ list, all, listed }, width) {
-    this.tasks.observe(); // the Agent tasks switch: off, forget the lists now (tasks.js)
     this.width = width;
     this.now = Date.now();
     this.listed = listed;

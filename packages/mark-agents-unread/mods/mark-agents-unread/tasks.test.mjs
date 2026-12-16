@@ -93,6 +93,12 @@ test("Codex: JavaScript string escapes in an exec plan are decoded, a malformed 
   assert.deepEqual(parse("codex", codexExec(input(String.raw`"say \"hi\" \q"`))), [{ text: 'say "hi" q', status: "pending" }]);
   assert.equal(parse("codex", codexExec(input(String.raw`'bad \x2'`))), null);
   assert.equal(parse("codex", codexExec(input(String.raw`'octal \12'`))), null);
+  // A line continuation, LF or CRLF, joins the lines; a raw line break is not JavaScript.
+  assert.deepEqual(parse("codex", codexExec(input("'Phase\\\none'"))), [{ text: "Phaseone", status: "pending" }]);
+  assert.deepEqual(parse("codex", codexExec(input('"Phase\\\r\none"'))), [{ text: "Phaseone", status: "pending" }]);
+  assert.equal(parse("codex", codexExec(input("'Phase\none'"))), null);
+  assert.equal(parse("codex", codexExec(input('"Phase\rone"'))), null);
+  assert.deepEqual(parse("codex", codexExec(input("'Phase\u2028one'"))), [{ text: "Phase\u2028one", status: "pending" }]);
 });
 
 test("Codex: ignore quoted examples, unrelated calls, failed calls and computed plans", () => {
@@ -628,6 +634,26 @@ test("the switch turned off mid-read drops the read, and a quick off and on read
   h.features({ agent_tasks: true });
   assert.equal(h.reader.get("t1"), null);
   assert.deepEqual(await h.poll(), listWith("Read while turning off"));
+});
+
+test("a read stops between pages when the other mod starts drawing the agents", async (t) => {
+  const h = taskHost(t), path = `${h.dir}/omp.jsonl`;
+  h.add("t1", "omp", 11, { "powertools.tasks": native("omp", 11, { transcript: path }) });
+  // The newest 128 KiB match but hold no list: the list is on a second page.
+  const miss = '{"message":{"toolName":"todo","isError":true}}\n';
+  writeFileSync(path, edited("Deep tasks") + miss.repeat(Math.ceil(160 * 1024 / miss.length)));
+  let wanted = true;
+  h.reader.wanted = () => wanted;
+  const runs = h.runs;
+  assert.deepEqual(await h.poll(), listWith("Deep tasks"));
+  assert.equal(h.runs, runs + 2);
+  // Again cold, and the mode changes while the first page is read: no second page.
+  h.reader.reset();
+  h.intercept((result) => { wanted = false; return result; });
+  assert.equal(await h.poll(), null);
+  assert.equal(h.runs, runs + 3);
+  wanted = true;
+  assert.deepEqual(await h.poll(), listWith("Deep tasks"));
 });
 
 test("a read checks before every command that its mod still draws the agents", async (t) => {

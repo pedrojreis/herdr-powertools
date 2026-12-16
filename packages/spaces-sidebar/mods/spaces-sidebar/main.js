@@ -1500,6 +1500,9 @@ export default class Spaces extends View {
     // The agents under their spaces (the layout's Agents option): the agents list, in a 0 px block,
     // leaves the order to this one.
     this.showAgents = under();
+    // The Agent tasks switch, in either mode: off and on while the list draws the agents must still
+    // leave nothing stale here for when they come back under their spaces (tasks.js).
+    this.agentsUnder.tasks.observe();
     if (this.showAgents) {
       this.agentsUnder.prepare(snapshot, this.width);
       if (!checking()) {

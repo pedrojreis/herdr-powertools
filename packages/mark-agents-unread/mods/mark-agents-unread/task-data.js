@@ -125,7 +125,9 @@ function execPlan(input) {
   if (typeof input !== "string") return null;
   const call = /^\s*(?:\/\/ @exec:[^\n]*\n\s*)?(text\s*\(\s*)?await\s+tools\.update_plan\s*\(\s*/.exec(input);
   if (!call) return null;
-  const token = /\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[a-zA-Z_]\w*(?=\s*:)|[{}\[\],:])/y;
+  // A string may hold an escaped line break (a line continuation) but not a raw LF or CR, which
+  // JavaScript rejects; raw U+2028 and U+2029 are allowed.
+  const token = /\s*("(?:\\(?:\r\n|[\s\S])|[^"\\\n\r])*"|'(?:\\(?:\r\n|[\s\S])|[^'\\\n\r])*'|[a-zA-Z_]\w*(?=\s*:)|[{}\[\],:])/y;
   let at = call[0].length;
   const json = [];
   for (;;) {
